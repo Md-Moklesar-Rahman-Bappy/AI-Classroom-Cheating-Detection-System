@@ -16,6 +16,18 @@ Restore is blocked (error flash + `failure` audit entry, record stays trashed) w
 
 Allowed only for leaf records with no linked history: `ExamRoom` with zero sessions (incl. trashed) and `CameraSource` with zero analysis jobs. Everything else — VideoAsset, AnalysisJob, DetectionEvent, EventEvidence, ExamSession, User, ModelVersion — is restricted with an explanatory message and a `failure` audit entry, because cascade FKs would otherwise destroy evidence, review decisions and audit-linked history. Bulk force deletes eligible items and preserves/reports restricted ones. There is no self-service retention/purge job; retention remains an operational/manual process outside this UI.
 
+## Linked-record counts and review history
+
+Linked counts include trashed children. For a trashed `AnalysisJob` the counts are events
+(`analysis_job_id`), evidence (via `EventEvidence::event()`), and reviews (via
+`ReviewDecision::event()` → `detection_events.analysis_job_id`, `withTrashed()` so reviews of
+soft-deleted events still count); for a trashed `DetectionEvent`, evidence and reviews
+(`detection_event_id`). `ReviewDecision::event()`/`detectionEvent()`/`session()`/`examSession()`/
+`reviewer()` were added 2026-12-09 to fix a crash in exactly this count — see
+`docs/TRASH_REVIEW_RELATIONSHIP_FIX.md`. Review decisions are append-only history: soft delete and
+restore never modify them, and permanent deletion of jobs/events/evidence stays restricted so
+human review history cannot be destroyed through Trash.
+
 ## Audit logging
 
 Every restore/force attempt (single and bulk) writes an audit entry with `success`/`failure`, bulk flag, and blocker reason where applicable.
