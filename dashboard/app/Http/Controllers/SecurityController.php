@@ -21,13 +21,18 @@ class SecurityController extends Controller
         return view('security.index', compact('events'));
     }
 
-    public function unblockPair(Request $request, string $email, string $ip)
+    public function unblockPair(Request $request)
     {
         $this->authorize('unblockLoginSource');
 
         $request->validate([
             'reason' => 'required|string|max:200',
+            'email' => 'required|email',
+            'ip' => 'required|ip',
         ]);
+
+        $email = (string) $request->input('email');
+        $ip = (string) $request->input('ip');
 
         $service = new LoginProtectionService($email, $ip);
         $service->unblockPair();

@@ -12,6 +12,7 @@ use App\Models\VideoAsset;
 use App\Services\AiServiceClient;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class AnalysisJobController extends Controller
@@ -20,9 +21,11 @@ class AnalysisJobController extends Controller
     {
         $this->authorize('viewAny', AnalysisJob::class);
         $query = AnalysisJob::with(['session.room', 'modelVersion']);
-        if ($request->boolean('trashed')) $query = AnalysisJob::onlyTrashed()->with(['session.room', 'modelVersion']);
+        if ($request->boolean('trashed')) {
+            $query = AnalysisJob::onlyTrashed()->with(['session.room', 'modelVersion']);
+        }
         $jobs = $query->latest()->paginate(10)->withQueryString();
-        $canViewPlayback = auth()->user()->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer']);
+        $canViewPlayback = auth()->user()->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer']);
 
         return view('analysis-jobs.index', compact('jobs', 'canViewPlayback'));
     }
@@ -99,14 +102,15 @@ class AnalysisJobController extends Controller
             $asset = VideoAsset::find($request->video_asset_id);
             if ($asset) {
                 $path = 'video_assets/'.$asset->stored_filename;
-                $exists = \Illuminate\Support\Facades\Storage::disk('local')->exists($path);
-                $abs = \Illuminate\Support\Facades\Storage::disk('local')->path($path);
+                $exists = Storage::disk('local')->exists($path);
+                $abs = Storage::disk('local')->path($path);
                 $readable = $exists && file_exists($abs) && is_readable($abs) && filesize($abs) > 0;
                 if (! $readable) {
                     $reason = ! $exists ? 'Video file not found on server (missing storage). Please re-upload.' : (! file_exists($abs) ? 'Video file path mismatch on server.' : (! is_readable($abs) ? 'Video file not readable (permission denied).' : 'Video file is empty (0 bytes). Please re-upload.'));
                     $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
                     AuditHelper::log('job_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'asset_id' => $asset->id, 'path' => $path, 'exists' => $exists, 'file_exists' => file_exists($abs) ? 'yes' : 'no', 'size' => file_exists($abs) ? filesize($abs) : null]);
-                    \Illuminate\Support\Facades\Log::warning('Analysis job validation failed before dispatch', ['job_id' => $job->id, 'reason' => $reason, 'path' => $path]);
+                    Log::warning('Analysis job validation failed before dispatch', ['job_id' => $job->id, 'reason' => $reason, 'path' => $path]);
+
                     return redirect()->route('analysis-jobs.show', $job)->withErrors(['video' => $reason]);
                 }
             }
@@ -143,11 +147,12 @@ class AnalysisJobController extends Controller
         $this->authorize('view', $analysisJob);
         if (! $analysisJob->remote_job_id) {
             $reason = $analysisJob->failure_reason ? 'Remote job not created: '.$analysisJob->failure_reason : 'No remote job to sync - job never submitted to AI service (status: '.$analysisJob->status.', remote_status: '.($analysisJob->remote_status ?? 'none').', correlation: '.($analysisJob->correlation_id ?? 'none').')';
-            \Illuminate\Support\Facades\Log::warning('Sync no remote job', ['job_id' => $analysisJob->id, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status]);
+            Log::warning('Sync no remote job', ['job_id' => $analysisJob->id, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status]);
             AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status]);
             if ($analysisJob->status !== 'failed' && $analysisJob->remote_status !== 'FAILED') {
                 $analysisJob->update(['remote_status' => 'SYNC_ERROR']);
             }
+
             return back()->withErrors(['job' => $reason]);
         }
         try {
@@ -228,6 +233,7 @@ class AnalysisJobController extends Controller
         $this->authorize('delete', $j);
         $j->restore();
         AuditHelper::log('job_restored', 'analysis_job', (string) $id);
+
         return back()->with('success', 'Job restored');
     }
 }

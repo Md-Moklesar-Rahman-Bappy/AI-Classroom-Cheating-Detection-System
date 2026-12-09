@@ -34,3 +34,9 @@
 
 ## Privacy
 - No facial recognition/bio storage; evidence incident-only limited to phone events pending Phase 4+
+
+## Reports & Trash
+- DomPDF is not installed: report download falls back to an HTML attachment (labelled Download, not PDF).
+- Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as '—'.
+- Authorization is role-based only; there is no per-session ownership scoping in the schema.
+

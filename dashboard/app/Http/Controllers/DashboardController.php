@@ -33,7 +33,11 @@ class DashboardController extends Controller
             $aiStatus = 'unavailable';
         }
         $dbStatus = 'online';
-        try { DB::select('SELECT 1'); } catch (\Throwable $e) { $dbStatus = 'unavailable'; }
+        try {
+            DB::select('SELECT 1');
+        } catch (\Throwable $e) {
+            $dbStatus = 'unavailable';
+        }
         $cameraCount = CameraSource::count();
         $liveCount = CameraSource::whereIn('status', ['connected', 'testing'])->count();
         $queuePending = AnalysisJob::whereIn('status', ['pending', 'queued', 'processing'])->count();

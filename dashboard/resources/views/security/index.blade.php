@@ -28,12 +28,12 @@
                 @forelse($events as $event)
                 <tr>
                     <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">{{ $event->id }}</td>
-                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-mono">{{ Str::mask($event->email ?? '', '*', 3) }}</td>
-                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-mono">{{ Str::mask($event->ip ?? '', '*', 3) }}</td>
-                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">{{ $event->reason }}</td>
+                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-mono">{{ Str::mask($event->normalized_email ?? '', '*', 3) }}</td>
+                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-mono">{{ Str::mask($event->normalized_ip ?? '', '*', 3) }}</td>
+                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">{{ $event->event_type }}</td>
                     <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">{{ $event->created_at }}</td>
                     <td class="px-6 py-4 whitespace-nowrap text-sm">
-                        <form method="POST" action="{{ route('security.unblock-pair', ['email' => $event->email ?? '', 'ip' => $event->ip ?? '']) }}" class="inline" onsubmit="return confirm('Unblock pair?');">
+                        <form method="POST" action="{{ route('security.unblock-pair', ['email' => $event->normalized_email ?? '', 'ip' => $event->normalized_ip ?? '']) }}" class="inline" onsubmit="return confirm('Unblock pair?');">
                             @csrf
                             <input type="hidden" name="reason" value="Admin manual unblock">
                             <button type="submit" class="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 text-xs font-medium">Unblock Pair</button>

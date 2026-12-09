@@ -9,13 +9,13 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('event_evidence', function (Blueprint $table) {
-            if (!Schema::hasColumn('event_evidence', 'bbox_json')) {
+            if (! Schema::hasColumn('event_evidence', 'bbox_json')) {
                 $table->json('bbox_json')->nullable()->after('checksum_sha256');
             }
-            if (!Schema::hasColumn('event_evidence', 'event_type')) {
+            if (! Schema::hasColumn('event_evidence', 'event_type')) {
                 $table->string('event_type', 10)->nullable()->after('detection_event_id');
             }
-            if (!Schema::hasColumn('event_evidence', 'debug_json')) {
+            if (! Schema::hasColumn('event_evidence', 'debug_json')) {
                 $table->json('debug_json')->nullable()->after('bbox_json');
             }
         });

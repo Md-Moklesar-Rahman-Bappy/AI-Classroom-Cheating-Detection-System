@@ -123,10 +123,13 @@ class UserController extends Controller
 
     public function restore($id)
     {
-        if (! auth()->user()->hasRole('system_admin')) abort(403);
+        if (! auth()->user()->hasRole('system_admin')) {
+            abort(403);
+        }
         $u = User::onlyTrashed()->findOrFail($id);
         $u->restore();
         AuditHelper::log('user_restored', 'user', (string) $id);
+
         return back()->with('success', 'User restored');
     }
 }

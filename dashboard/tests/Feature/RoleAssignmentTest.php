@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\AnalysisJob;
+use App\Models\AuditLog;
 use App\Models\DetectionEvent;
 use App\Models\ExamSession;
 use App\Models\ModelVersion;
@@ -85,7 +86,7 @@ test('create user with role dropdown and audit', function () {
     $u = User::where('email', 'newrev@example.com')->first();
     expect($u)->not->toBeNull();
     expect($u->hasRole('reviewer'))->toBeTrue();
-    expect(\App\Models\AuditLog::where('action', 'user_created')->where('target_id', (string) $u->id)->exists())->toBeTrue();
+    expect(AuditLog::where('action', 'user_created')->where('target_id', (string) $u->id)->exists())->toBeTrue();
 });
 
 test('edit role with confirmation and audit logs old/new', function () {
@@ -97,7 +98,7 @@ test('edit role with confirmation and audit logs old/new', function () {
     $resp = $this->actingAs($admin)->put(route('users.update', $user), ['name' => $user->name, 'email' => $user->email, 'roles' => [$auditorRole->id]]);
     $resp->assertRedirect(route('users.index'));
     expect($user->fresh()->hasRole('auditor'))->toBeTrue();
-    $log = \App\Models\AuditLog::where('action', 'role_updated')->where('target_id', (string) $user->id)->latest('id')->first();
+    $log = AuditLog::where('action', 'role_updated')->where('target_id', (string) $user->id)->latest('id')->first();
     expect($log)->not->toBeNull();
     expect($log->metadata['old_roles'])->toContain('reviewer');
     expect($log->metadata['new_roles'])->toContain('auditor');

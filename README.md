@@ -631,3 +631,7 @@ https://github.com/Md-Moklesar-Rahman-Bappy/AI-Classroom-Cheating-Detection-Syst
 ## Citation
 
 If you use this project in academic work, please cite the project repository and associated thesis/dissertation 
+## Reports & Trash (2026-12-09)
+- Reports sidebar now opens the dedicated Reports Index (GET /reports, reports.index) listing reportable analysis jobs with summary cards, search/filter/pagination; job-scoped Events/Evidence links; report detail gains Print/All Reports. See docs/REPORTS_MODULE_AUDIT.md and docs/REPORTS_DASHBOARD_DESIGN.md.
+- Trash redesigned as a unified, searchable, paginated table with guarded restore (parent/linked/physical-file checks) and restricted permanent deletion (only unlinked rooms/cameras). See docs/TRASH_MODULE_AUDIT.md and docs/TRASH_MANAGEMENT_DESIGN.md.
+

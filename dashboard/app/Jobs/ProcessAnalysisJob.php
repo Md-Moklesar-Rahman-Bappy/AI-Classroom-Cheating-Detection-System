@@ -17,6 +17,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -136,6 +137,7 @@ class ProcessAnalysisJob implements ShouldQueue
                 ]);
                 $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
                 AuditHelper::log('job_file_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'lookup_path' => $lookupPath, 'size' => $size, 'correlation_id' => $correlationId]);
+
                 return;
             }
             $job->update(['status' => 'processing', 'remote_status' => 'PROCESSING', 'started_at' => now(), 'progress_percent' => 5]);
@@ -191,11 +193,13 @@ class ProcessAnalysisJob implements ShouldQueue
             if ($finalStatus === 'cancelled') {
                 $job->update(['status' => 'cancelled', 'remote_status' => 'CANCELLED', 'progress_percent' => 100, 'completed_at' => now()]);
                 AuditHelper::log('job_cancelled', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'correlation_id' => $correlationId]);
+
                 return;
             }
             if ($finalStatus === 'failed') {
                 $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
                 AuditHelper::log('job_remote_failed', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'failure_reason' => $final['failure_reason'] ?? 'unknown']);
+
                 return;
             }
             // Success: sync events, metrics, evidence
@@ -235,8 +239,8 @@ class ProcessAnalysisJob implements ShouldQueue
                     $ev['associated_track_bbox'] = $verifiedBbox;
                 }
                 $raw = $ev['event_type'] ?? $ev['event_code'] ?? 'D2';
-                $typeMap = ['Mobile Phone Detected'=>'D2','Person Detected'=>'D1','Multiple Persons Detected'=>'D3','Repeated Looking Left'=>'B1','Looking Left'=>'B1','Repeated Looking Right'=>'B2','Looking Right'=>'B2','Looking Backward'=>'B3','Leaving Seat'=>'B4','Possible Seat Departure'=>'B4','Excessive Head Movement'=>'B5','Normal'=>'S1','Insufficient Evidence'=>'S2','Tracking Lost'=>'S3'];
-                $code = $ev['event_code'] ?? $typeMap[$raw] ?? (in_array($raw, ['D1','D2','D3','B1','B2','B3','B4','B5','S1','S2','S3']) ? $raw : 'B1');
+                $typeMap = ['Mobile Phone Detected' => 'D2', 'Person Detected' => 'D1', 'Multiple Persons Detected' => 'D3', 'Repeated Looking Left' => 'B1', 'Looking Left' => 'B1', 'Repeated Looking Right' => 'B2', 'Looking Right' => 'B2', 'Looking Backward' => 'B3', 'Leaving Seat' => 'B4', 'Possible Seat Departure' => 'B4', 'Excessive Head Movement' => 'B5', 'Normal' => 'S1', 'Insufficient Evidence' => 'S2', 'Tracking Lost' => 'S3'];
+                $code = $ev['event_code'] ?? $typeMap[$raw] ?? (in_array($raw, ['D1', 'D2', 'D3', 'B1', 'B2', 'B3', 'B4', 'B5', 'S1', 'S2', 'S3']) ? $raw : 'B1');
                 $mapped = $code;
                 // idempotent sync via event_id
                 $exists = DetectionEvent::where('id', $ev['event_id'] ?? null)->exists();
@@ -249,7 +253,7 @@ class ProcessAnalysisJob implements ShouldQueue
                     continue;
                 }
                 // State-machine B4/S3 deduplication BEFORE database save: suppress repeated B4/S3 for same track while still absent
-                if (in_array($mapped, ['B4','S3'])) {
+                if (in_array($mapped, ['B4', 'S3'])) {
                     $trackIdForDedup = $ev['track_id'] ?? 0;
                     $curFrame = $ev['frame_number'] ?? $ev['start_frame'] ?? 0;
                     $lastSame = DetectionEvent::where('analysis_job_id', $job->id)->where('temporary_track_id', $trackIdForDedup)->where('event_type', $mapped)->orderByDesc('started_at_frame')->first();
@@ -258,8 +262,9 @@ class ProcessAnalysisJob implements ShouldQueue
                         // If gap < 200 frames (~20s at 10fps) and no TRACK_PRESENT observed, suppress as duplicate of same absence episode
                         // This enforces PRESENT -> ABSENT_PENDING -> ABSENT_CONFIRMED -> single B4
                         if ($gap > 0 && $gap < 200) {
-                            Log::info('B4/S3 deduplication suppressed duplicate before save', ['job_id'=>$job->id, 'track'=>$trackIdForDedup, 'code'=>$mapped, 'cur_frame'=>$curFrame, 'last_frame'=>$lastSame->started_at_frame, 'gap'=>$gap, 'correlation_id'=>$correlationId]);
-                            AuditHelper::log('event_dedup_suppressed', 'detection_event', (string)$job->id, 'success', ['code'=>$mapped, 'track'=>$trackIdForDedup, 'gap'=>$gap]);
+                            Log::info('B4/S3 deduplication suppressed duplicate before save', ['job_id' => $job->id, 'track' => $trackIdForDedup, 'code' => $mapped, 'cur_frame' => $curFrame, 'last_frame' => $lastSame->started_at_frame, 'gap' => $gap, 'correlation_id' => $correlationId]);
+                            AuditHelper::log('event_dedup_suppressed', 'detection_event', (string) $job->id, 'success', ['code' => $mapped, 'track' => $trackIdForDedup, 'gap' => $gap]);
+
                             // increment suppressed counter in metrics if exists
                             continue;
                         }
@@ -318,7 +323,7 @@ class ProcessAnalysisJob implements ShouldQueue
                 'remote_output_metadata' => $final['output_metadata'] ?? null,
                 'failure_reason' => null,
             ]);
-            AuditHelper::log('job_completed', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'events_imported' => $imported, 'events_received' => $eventsCount, 'evidence_imported' => EventEvidence::whereHas('event', fn($q)=>$q->where('analysis_job_id',$job->id))->count(), 'evidence_received' => $evidenceCount, 'metrics_imported' => $metricsExists ? 1 : 0]);
+            AuditHelper::log('job_completed', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'events_imported' => $imported, 'events_received' => $eventsCount, 'evidence_imported' => EventEvidence::whereHas('event', fn ($q) => $q->where('analysis_job_id', $job->id))->count(), 'evidence_received' => $evidenceCount, 'metrics_imported' => $metricsExists ? 1 : 0]);
         } catch (AiServiceException $e) {
             $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $this->sanitizeError($e->getMessage()), 'failed_at' => now()]);
             AuditHelper::log('job_failed', 'analysis_job', (string) $job->id, 'failure', ['error' => $this->sanitizeError($e->getMessage()), 'status_code' => $e->statusCode, 'correlation_id' => $correlationId, 'remote_job_id' => $job->remote_job_id ?? null]);
@@ -335,6 +340,7 @@ class ProcessAnalysisJob implements ShouldQueue
         try {
             if ($evidenceMeta === null || empty($evidenceMeta['evidence_id'])) {
                 Log::warning('Evidence copy skipped: no evidenceMeta for event', ['event_id' => $event->id, 'remote_event_id' => $evData['event_id'] ?? null]);
+
                 return;
             }
             $aiEvidenceBase = base_path('../ai-service/evidence');
@@ -354,24 +360,30 @@ class ProcessAnalysisJob implements ShouldQueue
                     $src = $candidate;
                 } else {
                     $globMatch = glob($resolved.'/*'.$evidenceId.'*.jpg');
-                    if (!empty($globMatch)) $src = $globMatch[0];
+                    if (! empty($globMatch)) {
+                        $src = $globMatch[0];
+                    }
                 }
             } elseif ($remoteJobId && is_dir($resolved)) {
                 $globMatch = glob($resolved.'/*'.$evidenceId.'*.jpg');
-                if (!empty($globMatch)) $src = $globMatch[0];
+                if (! empty($globMatch)) {
+                    $src = $globMatch[0];
+                }
             }
-            if (!$src || !file_exists($src)) {
+            if (! $src || ! file_exists($src)) {
                 Log::warning('Evidence file not found for event', ['event_id' => $event->id, 'evidence_id' => $evidenceId, 'file_name' => $fileName]);
+
                 return;
             }
             $actualChecksum = hash_file('sha256', $src);
             if ($expectedChecksum && strtolower($actualChecksum) !== strtolower($expectedChecksum)) {
-                Log::warning('Evidence checksum mismatch', ['event_id' => $event->id, 'evidence_id' => $evidenceId, 'expected' => substr($expectedChecksum,0,12), 'actual' => substr($actualChecksum,0,12)]);
+                Log::warning('Evidence checksum mismatch', ['event_id' => $event->id, 'evidence_id' => $evidenceId, 'expected' => substr($expectedChecksum, 0, 12), 'actual' => substr($actualChecksum, 0, 12)]);
             }
             $bboxForOverlay = $evidenceMeta['bbox'] ?? $evData['bbox'] ?? $evData['associated_track_bbox'] ?? null;
             $validatedBbox = $this->validateBbox($bboxForOverlay);
-            if (in_array($event->event_type, ['S3','B4']) && $validatedBbox === null) {
+            if (in_array($event->event_type, ['S3', 'B4']) && $validatedBbox === null) {
                 Log::warning('S3/B4 invalid bbox - marking evidence unavailable', ['event_id' => $event->id, 'event_type' => $event->event_type, 'bbox' => $bboxForOverlay]);
+
                 return;
             }
             $destDir = 'evidence/'.$job->id;
@@ -381,14 +393,16 @@ class ProcessAnalysisJob implements ShouldQueue
             Storage::disk('local')->put($destPath, file_get_contents($src));
             $localChecksum = hash_file('sha256', Storage::disk('local')->path($destPath));
             if (strtolower($localChecksum) !== strtolower($actualChecksum)) {
-                Log::warning('Local copy checksum mismatch', ['event_id' => $event->id, 'src_hash' => substr($actualChecksum,0,12), 'local_hash' => substr($localChecksum,0,12)]);
+                Log::warning('Local copy checksum mismatch', ['event_id' => $event->id, 'src_hash' => substr($actualChecksum, 0, 12), 'local_hash' => substr($localChecksum, 0, 12)]);
             }
             try {
-                $hasBbox = \Illuminate\Support\Facades\Schema::hasColumn('event_evidence', 'bbox_json');
-                $hasType = \Illuminate\Support\Facades\Schema::hasColumn('event_evidence', 'event_type');
-                $hasDebug = \Illuminate\Support\Facades\Schema::hasColumn('event_evidence', 'debug_json');
+                $hasBbox = Schema::hasColumn('event_evidence', 'bbox_json');
+                $hasType = Schema::hasColumn('event_evidence', 'event_type');
+                $hasDebug = Schema::hasColumn('event_evidence', 'debug_json');
             } catch (\Throwable $e) {
-                $hasBbox = false; $hasType = false; $hasDebug = false;
+                $hasBbox = false;
+                $hasType = false;
+                $hasDebug = false;
             }
             $evDataForInsert = [
                 'detection_event_id' => $event->id,
@@ -417,7 +431,7 @@ class ProcessAnalysisJob implements ShouldQueue
                     'bbox_format' => $evidenceMeta['bbox_format'] ?? 'xyxy',
                     'rendered_bbox' => $validatedBbox,
                     'original_frame_size' => $evidenceMeta['original_frame_size'] ?? null,
-                    'rendered_frame_size' => $evidenceMeta['rendered_frame_size'] ?? ['width'=>640,'height'=>360],
+                    'rendered_frame_size' => $evidenceMeta['rendered_frame_size'] ?? ['width' => 640, 'height' => 360],
                     'last_valid_detection_frame' => $evidenceMeta['last_valid_detection_frame'] ?? null,
                     'absence_frames' => $evidenceMeta['absence_frames'] ?? null,
                     'SHA256' => $localChecksum,
@@ -433,7 +447,7 @@ class ProcessAnalysisJob implements ShouldQueue
                 'event_type' => $event->event_type,
                 'frame_number' => $event->started_at_frame,
                 'src' => basename($src),
-                'checksum' => substr($localChecksum,0,12),
+                'checksum' => substr($localChecksum, 0, 12),
                 'bbox' => $validatedBbox,
             ]);
         } catch (\Throwable $e) {
@@ -443,15 +457,33 @@ class ProcessAnalysisJob implements ShouldQueue
 
     private function validateBbox(?array $bbox): ?array
     {
-        if (!$bbox || !isset($bbox['x_min'], $bbox['y_min'], $bbox['x_max'], $bbox['y_max'])) return null;
-        $xMin = (float)$bbox['x_min']; $yMin = (float)$bbox['y_min']; $xMax = (float)$bbox['x_max']; $yMax = (float)$bbox['y_max'];
-        if ($xMax <= $xMin || $yMax <= $yMin) return null;
-        if ($xMin < 0 || $yMin < 0) return null;
-        $w = $xMax - $xMin; $h = $yMax - $yMin;
-        if ($w < 10 || $h < 10 || $w*$h < 500) return null;
-        $xMin = max(0, min($xMin, 639)); $yMin = max(0, min($yMin, 359)); $xMax = max(0, min($xMax, 639)); $yMax = max(0, min($yMax, 359));
-        if ($xMax <= $xMin || $yMax <= $yMin) return null;
-        return ['x_min'=>$xMin,'y_min'=>$yMin,'x_max'=>$xMax,'y_max'=>$yMax];
+        if (! $bbox || ! isset($bbox['x_min'], $bbox['y_min'], $bbox['x_max'], $bbox['y_max'])) {
+            return null;
+        }
+        $xMin = (float) $bbox['x_min'];
+        $yMin = (float) $bbox['y_min'];
+        $xMax = (float) $bbox['x_max'];
+        $yMax = (float) $bbox['y_max'];
+        if ($xMax <= $xMin || $yMax <= $yMin) {
+            return null;
+        }
+        if ($xMin < 0 || $yMin < 0) {
+            return null;
+        }
+        $w = $xMax - $xMin;
+        $h = $yMax - $yMin;
+        if ($w < 10 || $h < 10 || $w * $h < 500) {
+            return null;
+        }
+        $xMin = max(0, min($xMin, 639));
+        $yMin = max(0, min($yMin, 359));
+        $xMax = max(0, min($xMax, 639));
+        $yMax = max(0, min($yMax, 359));
+        if ($xMax <= $xMin || $yMax <= $yMin) {
+            return null;
+        }
+
+        return ['x_min' => $xMin, 'y_min' => $yMin, 'x_max' => $xMax, 'y_max' => $yMax];
     }
 
     private function sanitizeError(string $msg): string

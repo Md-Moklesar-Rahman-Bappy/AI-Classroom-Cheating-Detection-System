@@ -2,8 +2,8 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
@@ -36,7 +36,8 @@ return new class extends Migration
         try {
             DB::statement("UPDATE detection_events SET event_type='D1' WHERE event_type='Person Detected'");
             DB::statement("UPDATE detection_events SET event_type='D2' WHERE event_type='Mobile Phone Detected'");
-        } catch (\Throwable $e) {}
+        } catch (Throwable $e) {
+        }
     }
 
     public function down(): void
@@ -46,11 +47,15 @@ return new class extends Migration
         });
         Schema::table('detection_events', function (Blueprint $table) {
             $table->dropSoftDeletesIfExists();
-            if (Schema::hasColumn('detection_events', 'archived_at')) $table->dropColumn('archived_at');
+            if (Schema::hasColumn('detection_events', 'archived_at')) {
+                $table->dropColumn('archived_at');
+            }
         });
         Schema::table('event_evidence', function (Blueprint $table) {
             $table->dropSoftDeletesIfExists();
-            if (Schema::hasColumn('event_evidence', 'archived_at')) $table->dropColumn('archived_at');
+            if (Schema::hasColumn('event_evidence', 'archived_at')) {
+                $table->dropColumn('archived_at');
+            }
         });
     }
 };

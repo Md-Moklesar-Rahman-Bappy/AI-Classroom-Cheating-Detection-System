@@ -24,3 +24,8 @@ Other pages: Video Assets, Analysis Jobs, Events, Evidence, Reviews (show with M
 Validation: `php artisan test` 160 passed, `npm run build` (vite 7.3.6, 59 modules, manifest + css 45kB + js 107kB).
 
 Screenshots: see `docs/screenshots/` (landing, login, register, profile, dashboard with trend chart, video-assets, analysis-jobs, events, evidence, reviews, reports, metrics, audit-logs) at 360x800 375x812 390x844 768x1024.
+
+## Reports & Trash (2026-12-09)
+- Reports sidebar now opens the dedicated Reports Index (GET /reports, reports.index) listing reportable analysis jobs with summary cards, search/filter/pagination; job-scoped Events/Evidence links; report detail gains Print/All Reports. See docs/REPORTS_MODULE_AUDIT.md and docs/REPORTS_DASHBOARD_DESIGN.md.
+- Trash redesigned as a unified, searchable, paginated table with guarded restore (parent/linked/physical-file checks) and restricted permanent deletion (only unlinked rooms/cameras). See docs/TRASH_MODULE_AUDIT.md and docs/TRASH_MANAGEMENT_DESIGN.md.
+

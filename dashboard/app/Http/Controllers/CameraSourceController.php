@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Helpers\AuditHelper;
+use App\Models\AnalysisJob;
 use App\Models\CameraSource;
 use App\Models\ExamSession;
 use Illuminate\Http\Request;
@@ -13,7 +14,9 @@ class CameraSourceController extends Controller
     public function index(Request $request)
     {
         $query = CameraSource::with('session');
-        if ($request->boolean('trashed')) $query = CameraSource::onlyTrashed()->with('session');
+        if ($request->boolean('trashed')) {
+            $query = CameraSource::onlyTrashed()->with('session');
+        }
         $sources = $query->paginate(10)->withQueryString();
 
         return view('camera-sources.index', compact('sources'));
@@ -70,7 +73,7 @@ class CameraSourceController extends Controller
         if ($cameraSource->status === 'active' || $cameraSource->status === 'connected') {
             return back()->withErrors(['camera' => 'Cannot delete active/connected camera. Stop monitoring first.']);
         }
-        $hasActiveJob = \App\Models\AnalysisJob::where('camera_source_id', $cameraSource->id)->whereIn('status', ['pending','queued','processing'])->exists();
+        $hasActiveJob = AnalysisJob::where('camera_source_id', $cameraSource->id)->whereIn('status', ['pending', 'queued', 'processing'])->exists();
         if ($hasActiveJob) {
             return back()->withErrors(['camera' => 'Camera used by active monitoring job']);
         }
@@ -86,6 +89,7 @@ class CameraSourceController extends Controller
         $src = CameraSource::onlyTrashed()->findOrFail($id);
         $src->restore();
         AuditHelper::log('camera_restored', 'camera_source', (string) $id);
+
         return back()->with('success', 'Camera restored');
     }
 }

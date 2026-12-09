@@ -14,9 +14,11 @@ class VideoAssetController extends Controller
     public function index(Request $request)
     {
         $query = VideoAsset::with('session');
-        if ($request->boolean('trashed')) $query = VideoAsset::onlyTrashed()->with('session');
+        if ($request->boolean('trashed')) {
+            $query = VideoAsset::onlyTrashed()->with('session');
+        }
         $assets = $query->latest()->paginate(10)->withQueryString();
-        $canViewPlayback = auth()->user()->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer']);
+        $canViewPlayback = auth()->user()->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer']);
 
         return view('video-assets.index', compact('assets', 'canViewPlayback'));
     }
@@ -119,6 +121,7 @@ class VideoAssetController extends Controller
         $v = VideoAsset::onlyTrashed()->findOrFail($id);
         $v->restore();
         AuditHelper::log('video_restored', 'video_asset', (string) $id);
+
         return back()->with('success', 'Video restored');
     }
 

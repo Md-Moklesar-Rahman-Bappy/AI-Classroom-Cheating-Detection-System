@@ -12,7 +12,9 @@ class ExamSessionController extends Controller
     public function index(Request $request)
     {
         $query = ExamSession::with('room');
-        if ($request->boolean('trashed')) $query = ExamSession::onlyTrashed()->with('room');
+        if ($request->boolean('trashed')) {
+            $query = ExamSession::onlyTrashed()->with('room');
+        }
         $sessions = $query->paginate(10)->withQueryString();
 
         return view('exam-sessions.index', compact('sessions'));
@@ -73,6 +75,7 @@ class ExamSessionController extends Controller
         $s = ExamSession::onlyTrashed()->findOrFail($id);
         $s->restore();
         AuditHelper::log('session_restored', 'exam_session', (string) $id);
+
         return back()->with('success', 'Session restored');
     }
 }

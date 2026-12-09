@@ -1,9 +1,7 @@
 <?php
 
 use App\Services\LoginProtectionService;
-use Illuminate\Facades\DB;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
 
 uses(RefreshDatabase::class);
 

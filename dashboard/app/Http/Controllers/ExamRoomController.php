@@ -11,7 +11,9 @@ class ExamRoomController extends Controller
     public function index(Request $request)
     {
         $query = ExamRoom::query();
-        if ($request->boolean('trashed')) $query = ExamRoom::onlyTrashed();
+        if ($request->boolean('trashed')) {
+            $query = ExamRoom::onlyTrashed();
+        }
         $rooms = $query->paginate(10)->withQueryString();
 
         return view('exam-rooms.index', compact('rooms'));
@@ -67,6 +69,7 @@ class ExamRoomController extends Controller
         $room = ExamRoom::onlyTrashed()->findOrFail($id);
         $room->restore();
         AuditHelper::log('room_restored', 'exam_room', (string) $id);
+
         return back()->with('success', 'Room restored');
     }
 }

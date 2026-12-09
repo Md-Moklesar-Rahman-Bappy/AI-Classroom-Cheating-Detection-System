@@ -13,10 +13,14 @@ class EvidenceController extends Controller
     {
         $query = EventEvidence::with(['event']);
         if ($request->filled('event_type')) {
-            $query->whereHas('event', fn($q) => $q->where('event_type', $request->event_type));
+            $query->whereHas('event', fn ($q) => $q->where('event_type', $request->event_type));
         }
         if ($request->filled('file_type')) {
             $query->where('file_type', $request->file_type);
+        }
+        if ($request->filled('analysis_job_id')) {
+            $jobId = $request->integer('analysis_job_id');
+            $query->whereHas('event', fn ($q) => $q->where('analysis_job_id', $jobId));
         }
         if ($request->boolean('trashed')) {
             $query = EventEvidence::onlyTrashed()->with(['event']);
@@ -26,10 +30,16 @@ class EvidenceController extends Controller
             $query->where('file_path', 'like', "%{$s}%");
         }
         $evidences = $query->latest()->paginate(12)->withQueryString();
+        if ($request->filled('analysis_job_id')) {
+            $jobId = $request->integer('analysis_job_id');
+            $query->whereHas('event', fn ($q) => $q->where('analysis_job_id', $jobId));
+        }
         if ($request->boolean('trashed')) {
             $evidences = EventEvidence::onlyTrashed()->with(['event'])->latest()->paginate(12)->withQueryString();
+
             return view('evidence.gallery', compact('evidences'));
         }
+
         return view('evidence.gallery', compact('evidences'));
     }
 
@@ -49,11 +59,14 @@ class EvidenceController extends Controller
     public function download(Request $request, EventEvidence $evidence)
     {
         $this->authorizeAccess($evidence);
-        if (! Storage::disk('local')->exists($evidence->file_path)) abort(404);
+        if (! Storage::disk('local')->exists($evidence->file_path)) {
+            abort(404);
+        }
         $format = $request->query('format', 'original');
         $fullPath = Storage::disk('local')->path($evidence->file_path);
         if ($format === 'json') {
             AuditHelper::log('evidence_metadata_downloaded', 'event_evidence', (string) $evidence->id);
+
             return response()->json([
                 'id' => $evidence->id,
                 'detection_event_id' => $evidence->detection_event_id,
@@ -76,20 +89,25 @@ class EvidenceController extends Controller
                     imagepng($img);
                     $data = ob_get_clean();
                     imagedestroy($img);
+
                     return response($data, 200, ['Content-Type' => 'image/png', 'Content-Disposition' => 'attachment; filename="evidence_'.$evidence->id.'.png"']);
                 }
             }
             $ext = $format === 'png' ? 'png' : 'jpg';
+
             return response()->download($fullPath, "evidence_{$evidence->id}.{$ext}", ['Content-Type' => $format === 'png' ? 'image/png' : 'image/jpeg']);
         }
         AuditHelper::log('evidence_downloaded', 'event_evidence', (string) $evidence->id, 'success', ['format' => 'original']);
+
         return response()->download($fullPath, basename($evidence->file_path));
     }
 
     public function destroy(EventEvidence $evidence)
     {
         $this->authorizeAccess($evidence);
-        if (! auth()->user()->hasAnyRole(['system_admin','exam_admin'])) abort(403);
+        if (! auth()->user()->hasAnyRole(['system_admin', 'exam_admin'])) {
+            abort(403);
+        }
         $id = $evidence->id;
         $evidence->delete();
         AuditHelper::log('event_evidence.delete', 'event_evidence', (string) $id);
@@ -99,7 +117,9 @@ class EvidenceController extends Controller
 
     public function bulkDestroy(Request $request)
     {
-        if (! auth()->user()->hasAnyRole(['system_admin','exam_admin'])) abort(403);
+        if (! auth()->user()->hasAnyRole(['system_admin', 'exam_admin'])) {
+            abort(403);
+        }
         $data = $request->validate([
             'ids' => ['required', 'array', 'min:1'],
             'ids.*' => ['integer', 'exists:event_evidence,id'],
@@ -118,20 +138,28 @@ class EvidenceController extends Controller
 
     public function restore($id)
     {
-        if (! auth()->user()->hasAnyRole(['system_admin','exam_admin'])) abort(403);
+        if (! auth()->user()->hasAnyRole(['system_admin', 'exam_admin'])) {
+            abort(403);
+        }
         $ev = EventEvidence::onlyTrashed()->findOrFail($id);
         $ev->restore();
         AuditHelper::log('evidence_restored', 'event_evidence', (string) $id);
+
         return back()->with('success', 'Evidence restored');
     }
 
     public function bulkRestore(Request $request)
     {
-        if (! auth()->user()->hasAnyRole(['system_admin','exam_admin'])) abort(403);
+        if (! auth()->user()->hasAnyRole(['system_admin', 'exam_admin'])) {
+            abort(403);
+        }
         $ids = $request->input('ids', []);
-        if (empty($ids)) return back()->withErrors(['ids'=>'No selection']);
+        if (empty($ids)) {
+            return back()->withErrors(['ids' => 'No selection']);
+        }
         $count = EventEvidence::onlyTrashed()->whereIn('id', $ids)->restore();
-        AuditHelper::log('evidence_bulk_restored', 'event_evidence', implode(',', $ids), 'success', ['count'=>$count]);
+        AuditHelper::log('evidence_bulk_restored', 'event_evidence', implode(',', $ids), 'success', ['count' => $count]);
+
         return back()->with('success', "$count evidences restored");
     }
 

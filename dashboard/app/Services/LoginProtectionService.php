@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 class LoginProtectionService
 {
     protected string $email;
+
     protected string $ip;
 
     public function __construct(string $email, string $ip)
@@ -24,60 +25,51 @@ class LoginProtectionService
         if (str_contains($ip, ':')) {
             return inet_ntop(inet_pton($ip)) ?: $ip;
         }
-        return $ip;
-    }
 
-    protected function trustedClientIp(): string
-    {
-        $request = request();
-        $trustedProxies = config('trustedproxy.proxies', []);
-        if (! empty($trustedProxies) && $request->hasHeader('X-Forwarded-For')) {
-            $ips = explode(',', $request->header('X-Forwarded-For'));
-            $client = trim($ips[0]);
-            return $client;
-        }
-        return $request->ip() ?? 'unknown';
+        return $ip;
     }
 
     protected function pairKey(): string
     {
-        return 'login_pair:'.hash('sha256', $this->email.'|'.$this->trustedClientIp());
+        return 'login_pair:'.hash('sha256', $this->email.'|'.$this->ip);
     }
 
     protected function ipKey(): string
     {
-        return 'login_ip:'.hash('sha256', $this->trustedClientIp());
+        return 'login_ip:'.hash('sha256', $this->ip);
     }
 
     public function isPairBlocked(): bool
     {
-        $key = $this->pairKey();
-        return Cache::has($key) && Cache::get($key) > now()->timestamp;
+        $blockedUntil = Cache::get($this->pairKey());
+
+        return is_numeric($blockedUntil) && (int) $blockedUntil > now()->timestamp;
     }
 
     public function getPairBlockRemaining(): int
     {
-        $key = $this->pairKey();
-        $blockedUntil = Cache::get($key);
-        if ($blockedUntil) {
-            return max(0, $blockedUntil - now()->timestamp);
+        $blockedUntil = Cache::get($this->pairKey());
+        if (is_numeric($blockedUntil)) {
+            return max(0, (int) $blockedUntil - now()->timestamp);
         }
+
         return 0;
     }
 
     public function isIpBlocked(): bool
     {
-        $key = $this->ipKey();
-        return Cache::has($key) && Cache::get($key) > now()->timestamp;
+        $blockedUntil = Cache::get($this->ipKey());
+
+        return is_numeric($blockedUntil) && (int) $blockedUntil > now()->timestamp;
     }
 
     public function getIpBlockRemaining(): int
     {
-        $key = $this->ipKey();
-        $blockedUntil = Cache::get($key);
-        if ($blockedUntil) {
-            return max(0, $blockedUntil - now()->timestamp);
+        $blockedUntil = Cache::get($this->ipKey());
+        if (is_numeric($blockedUntil)) {
+            return max(0, (int) $blockedUntil - now()->timestamp);
         }
+
         return 0;
     }
 
@@ -94,8 +86,9 @@ class LoginProtectionService
         // Pair tracking with progressive escalation
         $pairData = Cache::get($pairKey, []);
         if (! is_array($pairData)) {
-            $pairData = ['count' => 0, 'first' => now()->timestamp, 'blocks' => 0];
+            $pairData = [];
         }
+        $pairData += ['count' => 0, 'first' => now()->timestamp, 'blocks' => 0];
         $pairData['count'] += 1;
         $pairData['last'] = now()->timestamp;
 
@@ -121,8 +114,9 @@ class LoginProtectionService
         // IP abuse tracking
         $ipData = Cache::get($ipKey, []);
         if (! is_array($ipData)) {
-            $ipData = ['count' => 0, 'first' => now()->timestamp];
+            $ipData = [];
         }
+        $ipData += ['count' => 0, 'first' => now()->timestamp];
         $ipData['count'] += 1;
         $ipData['last'] = now()->timestamp;
         Cache::put($ipKey, $ipData, $ipWindow);
@@ -134,7 +128,7 @@ class LoginProtectionService
         // Safe event recording (no passwords)
         DB::table('login_security_events')->insert([
             'normalized_email' => $this->email,
-            'normalized_ip' => $this->trustedClientIp(),
+            'normalized_ip' => $this->ip,
             'event_type' => 'failed_attempt',
             'attempt_count' => $pairData['count'],
             'first_failure' => $pairData['first'] ? now()->createFromTimestamp($pairData['first']) : now(),
@@ -155,7 +149,7 @@ class LoginProtectionService
         $key = $this->pairKey();
         Cache::forget($key);
         DB::table('login_security_events')->updateOrInsert(
-            ['normalized_email' => $this->email, 'normalized_ip' => $this->trustedClientIp(), 'event_type' => 'unblock'],
+            ['normalized_email' => $this->email, 'normalized_ip' => $this->ip, 'event_type' => 'unblock'],
             [
                 'resolution' => 'manual_unblock',
                 'updated_at' => now(),
