@@ -584,6 +584,9 @@ The project includes:
 - Performance Testing
 - Research Evaluation
 
+Verified 2026-12-09 (branch `cleanup/production-readiness`, integration pass):
+`php artisan test` — 231 passed / 0 failed. Python `pytest` — 180 passed (run per-file; a single monolithic run exceeds 15 minutes on this CPU-only host). Ruff and Black clean; Pint clean; `composer validate` valid; `npm run build` passes (Tailwind v4 via `@tailwindcss/vite`; Bootstrap dashboard shell unchanged). Runtime spot-checks against the dev database (authorized data): playback and incident-review pages return HTTP 200; see `CHANGELOG.md` [0.9.1] and `docs/KNOWN_LIMITATIONS.md` for exact results and remaining limitations (e.g. re-upload required before re-analyzing assets whose files were cleared from local storage).
+
 ---
 
 # Research Contributions

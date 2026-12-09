@@ -184,9 +184,9 @@ class EvidenceManager:
                 trigger_timestamp=trigger_timestamp,
                 last_detection_frame_number=last_detection_frame_number,
                 last_detection_timestamp=last_detection_timestamp,
-                last_detection_bbox=dict(last_detection_bbox)
-                if isinstance(last_detection_bbox, dict)
-                else None,
+                last_detection_bbox=(
+                    dict(last_detection_bbox) if isinstance(last_detection_bbox, dict) else None
+                ),
                 two_frame_evidence=two_frame,
             )
         except Exception:

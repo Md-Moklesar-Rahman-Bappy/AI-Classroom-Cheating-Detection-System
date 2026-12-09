@@ -25,6 +25,14 @@ Validation: `php artisan test` 160 passed, `npm run build` (vite 7.3.6, 59 modul
 
 Screenshots: see `docs/screenshots/` (landing, login, register, profile, dashboard with trend chart, video-assets, analysis-jobs, events, evidence, reviews, reports, metrics, audit-logs) at 360x800 375x812 390x844 768x1024.
 
+## Final Integration — 2026-12-09 (cleanup/production-readiness)
+Consolidates the AI corrective pass (commit `484037b`: seat-departure/B4 separation, D3 individual person boxes, stale-track cleanup, temporal consistency, incident grouping, evidence quality/priority, best-evidence selection, Smart Review Queue, playback via `VideoAsset → AnalysisJob → DetectionEvent`) with integration fixes:
+- LoginProtectionService cache normalization + numeric block checks + constructor-IP pair keys; SecurityController unblockPair request contract; security view real column names; dual-mode `layouts/app` ($slot + content section).
+- Tailwind v4 build migration (`@tailwindcss/vite`, CSS-first theme/forms, autoprefixer-only PostCSS); Bootstrap dashboard shell unchanged.
+- Test repairs: SecurityCenter/BulkDelete role assignment via custom `roles()->sync()`, BulkDelete fixtures under RefreshDatabase, EvidenceImport production submit flow mock.
+- Verification (exact): Laravel `php artisan test` 231 passed / 0 failed; Python 180 passed (per-file; monolithic run >15 min); Ruff clean; Black clean; Pint clean; `composer validate` valid; `npm run build` passes (CSS 37.62 kB, JS 104.80 kB).
+- Runtime (dev DB, authorized data only): job 16 completed with 35 events / 35 evidence / metrics / 20 incident groups (idempotent regroup verified); playback + incidents pages HTTP 200; AI service `/api/v1/health` OK with model loaded. Fresh re-analysis of video 4 is blocked because its upload file is absent from local storage (see KNOWN_LIMITATIONS); no measurements fabricated.
+
 ## Reports & Trash (2026-12-09)
 - Reports sidebar now opens the dedicated Reports Index (GET /reports, reports.index) listing reportable analysis jobs with summary cards, search/filter/pagination; job-scoped Events/Evidence links; report detail gains Print/All Reports. See docs/REPORTS_MODULE_AUDIT.md and docs/REPORTS_DASHBOARD_DESIGN.md.
 - Trash redesigned as a unified, searchable, paginated table with guarded restore (parent/linked/physical-file checks) and restricted permanent deletion (only unlinked rooms/cameras). See docs/TRASH_MODULE_AUDIT.md and docs/TRASH_MANAGEMENT_DESIGN.md.

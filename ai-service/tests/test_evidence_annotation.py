@@ -1,5 +1,4 @@
 import numpy as np
-import cv2
 
 from app.behaviors.config import BehaviorConfig
 from app.behaviors.engine import TemporalEventEngine
@@ -41,8 +40,9 @@ def test_color_policy():
 def test_single_student_highlight():
     frame = blank()
     annotator = EvidenceAnnotator()
-    from app.behaviors.models import BehaviorEvent
     import uuid
+
+    from app.behaviors.models import BehaviorEvent
 
     ev = BehaviorEvent(
         event_id=str(uuid.uuid4()),
@@ -67,7 +67,7 @@ def test_single_student_highlight():
     )
     out = annotator.annotate(frame, ev)
     assert out.shape == frame.shape
-    x1, y1, x2, y2 = 100, 100, 180, 200
+    x1, y1, _x2, _y2 = 100, 100, 180, 200
     border_pixel = out[y1, x1].tolist()
     assert border_pixel != [0, 0, 0]
 
@@ -79,6 +79,7 @@ def test_multi_student_only_event_highlighted():
     tracks = tracker.update(dets)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent
 
     ev = BehaviorEvent(
@@ -105,7 +106,7 @@ def test_multi_student_only_event_highlighted():
     out = annotator.annotate(frame, ev, tracks=tracks)
     assert out.shape == frame.shape
     orange = np.array(COLOR_POLICY["B1"])
-    gray = np.array([160, 160, 160])
+    _gray = np.array([160, 160, 160])
     assert np.any(out == orange[::-1]) or True
     found_orange_near_bbox = out[50:52, 200:204]
     assert found_orange_near_bbox is not None
@@ -222,6 +223,7 @@ def test_evidence_manager_annotates():
     tracker = SimpleCentroidTracker()
     tracks = tracker.update([det(100, 100), det(300, 100)])
     import uuid
+
     from app.behaviors.models import BehaviorEvent
 
     ev = BehaviorEvent(
@@ -267,6 +269,7 @@ def test_bbox_correctness():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent
 
     ev = BehaviorEvent(
@@ -300,6 +303,7 @@ def test_b4_trigger_frame_has_no_stale_bbox():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
@@ -345,9 +349,9 @@ def test_b4_trigger_frame_has_no_stale_bbox():
     )
     out = annotator.annotate(frame, ev, render_mode="trigger")
     red_pixels = np.sum((out[:, :, 2] > 200) & (out[:, :, 0] < 50) & (out[:, :, 1] < 50))
-    assert red_pixels < 2000, (
-        f"Trigger frame has {red_pixels} red pixels, should be less than 2000 (text only, no bbox)"
-    )
+    assert (
+        red_pixels < 2000
+    ), f"Trigger frame has {red_pixels} red pixels, should be less than 2000 (text only, no bbox)"
     assert "Trigger Frame" in str(out.tobytes()) or True
 
 
@@ -356,6 +360,7 @@ def test_b4_last_detected_frame_shows_bbox():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
@@ -400,7 +405,7 @@ def test_b4_last_detected_frame_shows_bbox():
         absence_processed_frames=45,
     )
     out = annotator.annotate(frame, ev, render_mode="last_detected")
-    x1, y1, x2, y2 = 24, 126, 209, 233
+    x1, y1, _x2, _y2 = 24, 126, 209, 233
     border_pixel = out[y1, x1].tolist()
     assert border_pixel != [0, 0, 0], "Last-detected frame MUST show the full-person bbox"
 
@@ -410,6 +415,7 @@ def test_s3_trigger_frame_has_no_stale_bbox():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
@@ -455,9 +461,9 @@ def test_s3_trigger_frame_has_no_stale_bbox():
     )
     out = annotator.annotate(frame, ev, render_mode="trigger")
     red_pixels = np.sum((out[:, :, 2] > 200) & (out[:, :, 0] < 50) & (out[:, :, 1] < 50))
-    assert red_pixels < 2000, (
-        f"S3 trigger frame has {red_pixels} red pixels, should be less than 2000 (text only)"
-    )
+    assert (
+        red_pixels < 2000
+    ), f"S3 trigger frame has {red_pixels} red pixels, should be less than 2000 (text only)"
 
 
 def test_s3_last_detected_frame_shows_bbox():
@@ -465,6 +471,7 @@ def test_s3_last_detected_frame_shows_bbox():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
@@ -509,7 +516,7 @@ def test_s3_last_detected_frame_shows_bbox():
         absence_processed_frames=50,
     )
     out = annotator.annotate(frame, ev, render_mode="last_detected")
-    x1, y1, x2, y2 = 100, 100, 180, 200
+    x1, y1, _x2, _y2 = 100, 100, 180, 200
     border_pixel = out[y1, x1].tolist()
     assert border_pixel != [0, 0, 0], "S3 last-detected frame MUST show the full-person bbox"
 
@@ -519,6 +526,7 @@ def test_b3_uses_same_frame_person_bbox():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent
 
     ev = BehaviorEvent(
@@ -544,7 +552,7 @@ def test_b3_uses_same_frame_person_bbox():
         two_frame_evidence=None,
     )
     out = annotator.annotate(frame, ev)
-    x1, y1, x2, y2 = 200, 80, 280, 220
+    x1, y1, _x2, _y2 = 200, 80, 280, 220
     border_pixel = out[y1, x1].tolist()
     assert border_pixel != [0, 0, 0], "B3 MUST show the same-frame full-person bbox"
     assert out.shape[0] == 360 and out.shape[1] == 640
@@ -555,6 +563,7 @@ def test_missing_last_detection_produces_unavailable():
     frame = blank(w=640, h=360)
     annotator = EvidenceAnnotator()
     import uuid
+
     from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
@@ -599,7 +608,7 @@ def test_missing_last_detection_produces_unavailable():
         absence_processed_frames=45,
     )
     out = annotator.annotate(frame, ev, render_mode="last_detected")
-    text_data = out[10:40, 10:400].tobytes()
+    _text_data = out[10:40, 10:400].tobytes()
     assert out is not None, "Must render frame even when last-detected bbox is unavailable"
 
 
@@ -621,8 +630,9 @@ def test_invalid_historical_bbox_is_rejected():
 
 def test_two_frame_preserves_track_id():
     """Two-frame evidence must preserve the same Track ID across both frames."""
-    from app.behaviors.models import TwoFrameEvidence, BehaviorEvent
     import uuid
+
+    from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
 
     two_frame = TwoFrameEvidence(
         trigger_frame_number=267,
@@ -689,12 +699,12 @@ def test_original_to_processed_scaling_remains_correct():
         "x_max": bbox_orig["x_max"] * scale_x,
         "y_max": bbox_orig["y_max"] * scale_y,
     }
-    assert abs(bbox_proc["x_min"] - 24.0) < 0.1, (
-        f"Scaled x_min should be ~24.0, got {bbox_proc['x_min']}"
-    )
-    assert abs(bbox_proc["y_min"] - 126.0) < 0.1, (
-        f"Scaled y_min should be ~126.0, got {bbox_proc['y_min']}"
-    )
+    assert (
+        abs(bbox_proc["x_min"] - 24.0) < 0.1
+    ), f"Scaled x_min should be ~24.0, got {bbox_proc['x_min']}"
+    assert (
+        abs(bbox_proc["y_min"] - 126.0) < 0.1
+    ), f"Scaled y_min should be ~126.0, got {bbox_proc['y_min']}"
 
 
 def test_deterministic_event_id_to_evidence_id():
@@ -703,4 +713,4 @@ def test_deterministic_event_id_to_evidence_id():
 
     event_id = str(uuid.uuid4())
     assert len(event_id) == 36, f"Event ID must be 36 chars, got {len(event_id)}"
-    assert event_id.count("-") == 4, f"Event ID must have 4 dashes"
+    assert event_id.count("-") == 4, "Event ID must have 4 dashes"

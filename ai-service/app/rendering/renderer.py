@@ -104,7 +104,9 @@ class BoundingBoxRenderer:
                 cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
                 label = f"{det.class_name} {det.confidence:.2f}"
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
-                rect = draw_label_chip(out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels)
+                rect = draw_label_chip(
+                    out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels
+                )
                 occupied_labels.append(rect)
         else:
             for det in phone_dets:
@@ -163,7 +165,9 @@ class BoundingBoxRenderer:
                     cv2.line(out, (x1, y1 + head_h), (x2, y1 + head_h), ORIENTATION_COLOR, 2)
 
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
-                rect = draw_label_chip(out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels)
+                rect = draw_label_chip(
+                    out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels
+                )
                 occupied_labels.append(rect)
         return out
 

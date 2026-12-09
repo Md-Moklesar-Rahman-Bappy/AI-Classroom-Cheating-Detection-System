@@ -186,9 +186,11 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         engine.mark_seen(
                             obs.track_id,
                             packet.frame_index,
-                            bbox=obs.supporting_geometry.get("bbox")
-                            if isinstance(obs.supporting_geometry, dict)
-                            else None,
+                            bbox=(
+                                obs.supporting_geometry.get("bbox")
+                                if isinstance(obs.supporting_geometry, dict)
+                                else None
+                            ),
                             timestamp=packet.timestamp_seconds,
                         )
                         evs = engine.process_observation(

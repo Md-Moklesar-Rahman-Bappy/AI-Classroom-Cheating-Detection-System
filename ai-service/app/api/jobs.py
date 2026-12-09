@@ -285,39 +285,45 @@ def get_events(job_id: str, service=Depends(get_service)):
                 "experimental": getattr(b, "experimental", False),
                 "person_count": getattr(b, "person_count", 1),
                 "person_bboxes": getattr(b, "person_bboxes", None),
-                "two_frame_evidence": {
-                    "trigger_frame_number": getattr(two_frame, "trigger_frame_number", None)
+                "two_frame_evidence": (
+                    {
+                        "trigger_frame_number": (
+                            getattr(two_frame, "trigger_frame_number", None) if two_frame else None
+                        ),
+                        "trigger_timestamp": (
+                            getattr(two_frame, "trigger_timestamp", None) if two_frame else None
+                        ),
+                        "last_detection_frame_number": (
+                            getattr(two_frame, "last_detection_frame_number", None)
+                            if two_frame
+                            else None
+                        ),
+                        "last_detection_timestamp": (
+                            getattr(two_frame, "last_detection_timestamp", None)
+                            if two_frame
+                            else None
+                        ),
+                        "last_detection_bbox": (
+                            getattr(two_frame, "last_detection_bbox", None) if two_frame else None
+                        ),
+                        "absence_processed_frames": (
+                            getattr(two_frame, "absence_processed_frames", None)
+                            if two_frame
+                            else None
+                        ),
+                        "bbox_format": (
+                            getattr(two_frame, "bbox_format", "xyxy") if two_frame else "xyxy"
+                        ),
+                        "processed_frame_size": (
+                            getattr(two_frame, "processed_frame_size", None) if two_frame else None
+                        ),
+                        "source_frame_size": (
+                            getattr(two_frame, "source_frame_size", None) if two_frame else None
+                        ),
+                    }
                     if two_frame
-                    else None,
-                    "trigger_timestamp": getattr(two_frame, "trigger_timestamp", None)
-                    if two_frame
-                    else None,
-                    "last_detection_frame_number": getattr(
-                        two_frame, "last_detection_frame_number", None
-                    )
-                    if two_frame
-                    else None,
-                    "last_detection_timestamp": getattr(two_frame, "last_detection_timestamp", None)
-                    if two_frame
-                    else None,
-                    "last_detection_bbox": getattr(two_frame, "last_detection_bbox", None)
-                    if two_frame
-                    else None,
-                    "absence_processed_frames": getattr(two_frame, "absence_processed_frames", None)
-                    if two_frame
-                    else None,
-                    "bbox_format": getattr(two_frame, "bbox_format", "xyxy")
-                    if two_frame
-                    else "xyxy",
-                    "processed_frame_size": getattr(two_frame, "processed_frame_size", None)
-                    if two_frame
-                    else None,
-                    "source_frame_size": getattr(two_frame, "source_frame_size", None)
-                    if two_frame
-                    else None,
-                }
-                if two_frame
-                else None,
+                    else None
+                ),
                 "last_detection_frame_number": getattr(b, "last_detection_frame_number", None),
                 "last_detection_timestamp": getattr(b, "last_detection_timestamp", None),
                 "last_detection_bbox": getattr(b, "last_detection_bbox", None),
@@ -363,12 +369,12 @@ def get_evidence(job_id: str, service=Depends(get_service)):
                     "last_detection_bbox": getattr(r, "last_detection_bbox", None),
                     "checksum_sha256": r.file_checksum,
                     "storage_path": r.storage_path,
-                    "file_name": __import__("pathlib").Path(r.storage_path).name
-                    if r.storage_path
-                    else None,
-                    "render_mode": "trigger"
-                    if r.frame_number == r.trigger_frame_number
-                    else "last_detected",
+                    "file_name": (
+                        __import__("pathlib").Path(r.storage_path).name if r.storage_path else None
+                    ),
+                    "render_mode": (
+                        "trigger" if r.frame_number == r.trigger_frame_number else "last_detected"
+                    ),
                 }
             )
         except Exception:

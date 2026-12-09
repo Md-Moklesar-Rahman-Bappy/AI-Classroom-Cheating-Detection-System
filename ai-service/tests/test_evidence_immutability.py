@@ -1,10 +1,11 @@
-import tempfile
 import hashlib
-import cv2
-import numpy as np
+import tempfile
 from pathlib import Path
-from app.evidence.manager import EvidenceManager
+
+import numpy as np
+
 from app.behaviors.models import BehaviorEvent, TwoFrameEvidence
+from app.evidence.manager import EvidenceManager
 
 
 def test_atomic_write_and_hash():

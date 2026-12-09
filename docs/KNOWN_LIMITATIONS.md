@@ -35,8 +35,16 @@
 ## Privacy
 - No facial recognition/bio storage; evidence incident-only limited to phone events pending Phase 4+
 
+## Current integration (2026-12-09, branch cleanup/production-readiness)
+- Dev database asset `video_assets.id=4` has no file under `storage/app/video_assets/` (storage was cleaned): its historical job 16 artifacts (35 events/evidence, 20 incident groups) remain intact and playback works, but a fresh analysis of that asset fails fast with "Video file not found" until the video is re-uploaded. Do not delete the asset row to hide this.
+- `ProcessAnalysisJob` returns early when a job already has `remote_job_id` (duplicate-submission guard after marking the job `processing`). Production dispatch paths never preset `remote_job_id` (retries create a new job), so this only affects manually crafted rows; a resume-sync path is not implemented.
+- Python suite: all 180 tests pass per-file, but a single monolithic `pytest` run exceeds 15 minutes on this CPU-only host (recorded/live video-processing tests dominate). No test is skipped for slowness.
+- MediaPipe head-pose (`mediapipe-headpose-v1`) is opt-in and experimental; geometric-v1 remains default. No accuracy is claimed without labeled ground truth.
+- Authorization is role-based only (custom `roles()` relation, not Spatie): `User::assignRole()` does not exist; assign via `roles()->sync([...])` with seeded role rows.
+- Report download falls back to HTML (DomPDF not installed) â€” see Reports & Trash below.
+
 ## Reports & Trash
 - DomPDF is not installed: report download falls back to an HTML attachment (labelled Download, not PDF).
-- Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as '—'.
+- Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as 'ï¿½'.
 - Authorization is role-based only; there is no per-session ownership scoping in the schema.
 

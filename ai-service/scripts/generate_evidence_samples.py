@@ -1,7 +1,14 @@
-import pathlib, cv2, numpy as np, uuid
-from app.evidence.annotator import EvidenceAnnotator
+import pathlib
+import uuid
+
+import cv2
+import numpy as np
+
 from app.behaviors.models import BehaviorEvent
 from app.events.models import DetectionEvent
+from app.evidence.annotator import EvidenceAnnotator
+from app.schemas.models import BoundingBox, DetectionResult
+from app.tracking.centroid_tracker import SimpleCentroidTracker
 
 out_dir = pathlib.Path(__file__).resolve().parents[1] / "outputs" / "evidence_samples"
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -37,9 +44,6 @@ samples = [
     ("B5", "Excessive Head Movement", "B5", 8),
     ("S3", "Tracking Lost", "S3", 9),
 ]
-
-from app.schemas.models import BoundingBox, DetectionResult
-from app.tracking.centroid_tracker import SimpleCentroidTracker
 
 for name, label, code, tid in samples:
     frame = blank()

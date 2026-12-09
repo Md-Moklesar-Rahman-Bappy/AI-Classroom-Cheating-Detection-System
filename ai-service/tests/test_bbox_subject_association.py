@@ -1,6 +1,5 @@
 import tempfile
 from pathlib import Path
-import hashlib
 
 import cv2
 import numpy as np
@@ -9,7 +8,7 @@ import pytest
 from app.behaviors.config import BehaviorConfig
 from app.behaviors.engine import TemporalEventEngine
 from app.behaviors.models import BehaviorEvent
-from app.evidence.annotator import EvidenceAnnotator, _validate_bbox, COLOR_POLICY
+from app.evidence.annotator import EvidenceAnnotator, _validate_bbox
 from app.evidence.manager import EvidenceManager
 from app.schemas.models import BoundingBox, DetectionResult
 from app.tracking.centroid_tracker import SimpleCentroidTracker
@@ -84,7 +83,7 @@ def test_02_b3_never_uses_another_track_bbox():
     correct_bbox = {"x_min": 50, "y_min": 50, "x_max": 130, "y_max": 150}
     wrong_bbox = {"x_min": 300, "y_min": 50, "x_max": 380, "y_max": 150}
     ev = make_event(tracks[0].track_id, "B3", correct_bbox)
-    out = annotator.annotate(frame, ev, tracks=tracks)
+    _out = annotator.annotate(frame, ev, tracks=tracks)
     assert ev.track_id == tracks[0].track_id
     assert ev.bbox == correct_bbox
     assert ev.bbox != wrong_bbox
@@ -223,7 +222,7 @@ def test_08_event_frame_track_code_label_match():
     ev = make_event(
         42, "B3", {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}, frame=267, ts=8.9
     )
-    out = annotator.annotate(frame, ev)
+    _out = annotator.annotate(frame, ev)
     assert ev.track_id == 42
     assert ev.event_code == "B3"
     assert ev.frame_number == 267
@@ -235,7 +234,6 @@ def test_08_event_frame_track_code_label_match():
 def test_09_distinct_events_import_distinct_files():
     tmp = Path(tempfile.mkdtemp())
     mgr = EvidenceManager(tmp, enabled=True)
-    import uuid
 
     ev1 = make_event(
         1, "B3", {"x_min": 10, "y_min": 10, "x_max": 50, "y_max": 50}, frame=10, ts=0.5
@@ -258,7 +256,6 @@ def test_09_distinct_events_import_distinct_files():
 def test_10_fails_if_all_events_receive_first_image():
     tmp = Path(tempfile.mkdtemp())
     mgr = EvidenceManager(tmp, enabled=True)
-    import uuid
 
     frame = blank()
     evs = [

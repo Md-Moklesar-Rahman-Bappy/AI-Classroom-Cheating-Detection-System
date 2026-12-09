@@ -2,7 +2,7 @@ import numpy as np
 
 from app.behaviors.config import BehaviorConfig
 from app.behaviors.engine import TemporalEventEngine
-from app.events.rules import MultiplePersonsRule, create_d3_events, create_events_for_detections
+from app.events.rules import MultiplePersonsRule, create_d3_events
 from app.events.taxonomy import TAXONOMY
 from app.evidence.annotator import COLOR_POLICY
 from app.schemas.models import BoundingBox, DetectionResult
@@ -183,7 +183,6 @@ def test_responsible_ai_labels_v2():
 
 def test_evidence_annotator_v2_colors():
     import uuid
-    import cv2
 
     from app.behaviors.models import BehaviorEvent
     from app.evidence.annotator import EvidenceAnnotator
