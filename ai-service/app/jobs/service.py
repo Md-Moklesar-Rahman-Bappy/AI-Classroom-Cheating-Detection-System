@@ -21,7 +21,7 @@ from ..events.rules import (
 from ..evidence.manager import EvidenceManager
 from ..inputs.recorded import RecordedVideoInput
 from ..inputs.scheduler import FrameScheduler
-from ..orientation.geometric import GeometricOrientationEstimator
+from ..orientation.factory import build_orientation_estimator
 from ..rendering.renderer import BoundingBoxRenderer
 from ..tracking.centroid_tracker import SimpleCentroidTracker
 from .models import AnalysisJob, JobStatus
@@ -76,6 +76,7 @@ class RecordedAnalysisService:
         output_dir: str | Path,
         max_upload_mb: int = 500,
         event_cooldown_frames: int = 30,
+        event_cooldown_seconds: float | None = None,
         behavior_config: BehaviorConfig | None = None,
         tracking_max_distance: float = 80.0,
         tracking_max_missing: int = 10,
@@ -83,7 +84,8 @@ class RecordedAnalysisService:
         orientation_right_threshold: float = 0.15,
         orientation_backward_aspect: float = 1.8,
         orientation_backward_max_bbox_height: float = 140.0,
-        orientation_method_version: str = "geometric-v1",
+        orientation_method_version: str = "hybrid-v1",
+        mediapipe_face_model_path: str | None = None,
         multiple_persons_threshold: int = 2,
         multiple_persons_iou_threshold: float = 0.3,
         head_movement_switch_threshold: int = 4,
@@ -105,6 +107,7 @@ class RecordedAnalysisService:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.max_upload_mb = max_upload_mb
         self.event_cooldown_frames = event_cooldown_frames
+        self.event_cooldown_seconds = event_cooldown_seconds
         self.behavior_config = behavior_config or BehaviorConfig()
         self.tracking_max_distance = tracking_max_distance
         self.tracking_max_missing = tracking_max_missing
@@ -113,6 +116,7 @@ class RecordedAnalysisService:
         self.orientation_backward_aspect = orientation_backward_aspect
         self.orientation_backward_max_bbox_height = orientation_backward_max_bbox_height
         self.orientation_method_version = orientation_method_version
+        self.mediapipe_face_model_path = mediapipe_face_model_path
         self.behavior_events: dict[str, list] = {}
         self.evidence_records: dict[str, list] = {}
         self.deduplicator = EventDeduplicator(
@@ -245,29 +249,27 @@ class RecordedAnalysisService:
             min_area=svc_settings.phone_min_area,
             aspect_min=svc_settings.phone_aspect_min,
             aspect_max=svc_settings.phone_aspect_max,
+            cooldown_seconds=self.event_cooldown_seconds,
         )
+        _d3_frames = getattr(self.behavior_config, "multiple_persons_cooldown_frames", 90)
+        _d3_seconds = getattr(self.behavior_config, "multiple_persons_cooldown_seconds", None)
         d3_rule = MultiplePersonsRule(
             threshold=self.multiple_persons_threshold,
             iou_threshold=self.multiple_persons_iou_threshold,
-            cooldown_frames=getattr(self.behavior_config, "multiple_persons_cooldown_frames", 90),
+            cooldown_frames=_d3_frames,
+            cooldown_seconds=_d3_seconds,
         )
         tracker = SimpleCentroidTracker(
             max_distance=self.tracking_max_distance, max_missing=self.tracking_max_missing
         )
-        if str(self.orientation_method_version).startswith("mediapipe"):
-            from ..orientation.mediapipe_headpose import MediaPipeHeadPoseEstimator
-
-            orientation_estimator = MediaPipeHeadPoseEstimator(
-                method_version=self.orientation_method_version
-            )
-        else:
-            orientation_estimator = GeometricOrientationEstimator(
-                left_threshold=self.orientation_left_threshold,
-                right_threshold=self.orientation_right_threshold,
-                backward_aspect=self.orientation_backward_aspect,
-                backward_max_bbox_height=self.orientation_backward_max_bbox_height,
-                method_version=self.orientation_method_version,
-            )
+        orientation_estimator = build_orientation_estimator(
+            method_version=self.orientation_method_version,
+            face_model_path=self.mediapipe_face_model_path,
+            left_threshold=self.orientation_left_threshold,
+            right_threshold=self.orientation_right_threshold,
+            backward_aspect=self.orientation_backward_aspect,
+            backward_max_bbox_height=self.orientation_backward_max_bbox_height,
+        )
         temporal_engine = TemporalEventEngine(self.behavior_config)
         writer = None
         t_start = time.time()
@@ -281,6 +283,12 @@ class RecordedAnalysisService:
         evidence_records: list = []
         behavior_events_for_job: list = []
         track_count = 0
+        orient_total = 0
+        orient_detected_face = 0
+        orient_detected_haar = 0
+        orient_estimated = 0
+        orient_reliable = 0
+        orient_insufficient = 0
 
         try:
             if not self.detector.is_loaded():
@@ -376,10 +384,41 @@ class RecordedAnalysisService:
 
                 observations = []
                 track_bbox_map: dict[int, dict] = {}
-                if hasattr(orientation_estimator, "set_frame"):
-                    orientation_estimator.set_frame(frame_proc)
-                for tr in tracks:
-                    obs = orientation_estimator.estimate(tr, packet.timestamp_seconds)
+                if hasattr(orientation_estimator, "estimate_for_tracks"):
+                    # Exclusive one-face-per-track association per frame.
+                    observations = orientation_estimator.estimate_for_tracks(
+                        frame_proc, tracks, packet.timestamp_seconds
+                    )
+                else:
+                    if hasattr(orientation_estimator, "set_frame"):
+                        orientation_estimator.set_frame(frame_proc)
+                    for tr in tracks:
+                        observations.append(
+                            orientation_estimator.estimate(tr, packet.timestamp_seconds)
+                        )
+                _track_by_id = {tr.track_id: tr for tr in tracks}
+                for obs in observations:
+                    orient_total += 1
+                    src = getattr(obs, "head_roi_source", None)
+                    if src == "detected_face":
+                        orient_detected_face += 1
+                    elif src == "detected_haar":
+                        orient_detected_haar += 1
+                    elif src == "estimated_geometric":
+                        orient_estimated += 1
+                    if obs.measurement_quality in (
+                        "medium",
+                        "high",
+                    ) and obs.orientation_state not in (
+                        "uncertain",
+                        "unavailable",
+                    ):
+                        orient_reliable += 1
+                    else:
+                        orient_insufficient += 1
+                    tr = _track_by_id.get(obs.track_id)
+                    if tr is None:
+                        continue
                     try:
                         tb = tr.bbox.bbox
                         bbox_dict = {
@@ -388,11 +427,15 @@ class RecordedAnalysisService:
                             "x_max": float(tb.x_max),
                             "y_max": float(tb.y_max),
                         }
-                        obs.supporting_geometry["bbox"] = bbox_dict
+                        if isinstance(obs.supporting_geometry, dict):
+                            obs.supporting_geometry["bbox"] = bbox_dict
+                            obs.supporting_geometry["frame_number"] = packet.frame_index
+                            obs.supporting_geometry["track_generation"] = int(
+                                getattr(tr, "generation", 1) or 1
+                            )
                         track_bbox_map[tr.track_id] = bbox_dict
                     except Exception:
                         pass
-                    observations.append(obs)
 
                 current_tids = {tr.track_id for tr in tracks}
                 for obs in observations:
@@ -402,6 +445,11 @@ class RecordedAnalysisService:
                         packet.frame_index,
                         bbox=bbox_for_track,
                         timestamp=packet.timestamp_seconds,
+                        generation=(
+                            int((obs.supporting_geometry or {}).get("track_generation", 1) or 1)
+                            if isinstance(obs.supporting_geometry, dict)
+                            else 1
+                        ),
                     )
                     evs = temporal_engine.process_observation(obs, packet.frame_index, job.job_id)
                     for ev in evs:
@@ -565,7 +613,7 @@ class RecordedAnalysisService:
                                 if rec:
                                     evidence_records.append(rec)
 
-                phones = rule.should_emit(packet.frame_index, dets)
+                phones = rule.should_emit(packet.frame_index, dets, packet.timestamp_seconds)
                 if phones:
                     events = create_events_for_detections(
                         job.job_id,
@@ -592,9 +640,9 @@ class RecordedAnalysisService:
                                 evidence_records.append(rec)
                             else:
                                 error_count += 1
-                    rule.record_emission(packet.frame_index)
+                    rule.record_emission(packet.frame_index, packet.timestamp_seconds)
 
-                if d3_rule.should_emit(packet.frame_index, dets, tracks):
+                if d3_rule.should_emit(packet.frame_index, dets, tracks, packet.timestamp_seconds):
                     d3_events = create_d3_events(
                         job.job_id,
                         packet.frame_index,
@@ -620,13 +668,19 @@ class RecordedAnalysisService:
                             )
                             if rec:
                                 evidence_records.append(rec)
-                    d3_rule.record_emission(packet.frame_index)
+                    if d3_events:
+                        d3_rule.record_emission(packet.frame_index, packet.timestamp_seconds)
 
                 behavior_for_frame = [
                     ev for ev in behavior_events_for_job if ev.end_frame == packet.frame_index
                 ]
                 annotated = renderer.render(
-                    frame_proc, dets, tracks, observations, behavior_for_frame
+                    frame_proc,
+                    dets,
+                    tracks,
+                    observations,
+                    behavior_for_frame,
+                    track_statuses=temporal_engine.get_track_statuses(current_tids),
                 )
                 writer.write(annotated)
 
@@ -670,6 +724,9 @@ class RecordedAnalysisService:
                         "b4_requires_seat_roi": self.behavior_config.b4_requires_seat_roi,
                         "buffer_max_gap_frames": self.behavior_config.buffer_max_gap_frames,
                         "multiple_persons_cooldown_frames": self.behavior_config.multiple_persons_cooldown_frames,
+                        "min_support_duration_seconds": getattr(
+                            self.behavior_config, "min_support_duration_seconds", None
+                        ),
                     },
                 }
                 duration = max(0.001, time.time() - t_start)
@@ -699,6 +756,33 @@ class RecordedAnalysisService:
                     "person_count_samples": len(person_counts),
                     "track_switch_count": len(getattr(tracker, "reassociations", {})),
                     "deleted_track_count": len(getattr(tracker, "history", {})),
+                    "head_roi_observation_count": orient_total,
+                    "head_roi_detected_face_count": orient_detected_face,
+                    "head_roi_detected_haar_count": orient_detected_haar,
+                    "head_roi_estimated_count": orient_estimated,
+                    "head_roi_detection_rate": (
+                        (orient_detected_face + orient_detected_haar) / orient_total
+                        if orient_total
+                        else 0.0
+                    ),
+                    "valid_orientation_observation_count": orient_reliable,
+                    "valid_orientation_rate": (
+                        orient_reliable / orient_total if orient_total else 0.0
+                    ),
+                    "insufficient_evidence_observation_count": orient_insufficient,
+                    "b1_count": sum(
+                        1 for e in behavior_events_for_job if getattr(e, "event_code", "") == "B1"
+                    ),
+                    "b2_count": sum(
+                        1 for e in behavior_events_for_job if getattr(e, "event_code", "") == "B2"
+                    ),
+                    "b3_count": sum(
+                        1 for e in behavior_events_for_job if getattr(e, "event_code", "") == "B3"
+                    ),
+                    "mediapipe_model_available": bool(
+                        getattr(orientation_estimator, "mediapipe_available", False)
+                        or getattr(orientation_estimator, "available", False)
+                    ),
                 }
                 job.progress_percent = 100.0
                 job.transition(JobStatus.completed)

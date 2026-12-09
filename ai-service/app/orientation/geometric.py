@@ -1,5 +1,6 @@
 from ..tracking.base import Track
 from .base import OrientationEstimator
+from .head_roi import geometric_head_estimate
 from .models import OrientationObservation
 
 
@@ -32,11 +33,23 @@ class GeometricOrientationEstimator(OrientationEstimator):
                 timestamp=timestamp,
                 orientation_state="unavailable",
                 measurement_quality="unavailable",
-                supporting_geometry={"w": w, "h": h},
+                supporting_geometry={
+                    "w": w,
+                    "h": h,
+                    "track_generation": getattr(track, "generation", 1),
+                },
                 visible_landmark_count=None,
                 insufficient_reason="invalid_bbox",
                 method_version=self.method_version,
             )
+        _est = geometric_head_estimate(
+            {
+                "x_min": float(bbox.x_min),
+                "y_min": float(bbox.y_min),
+                "x_max": float(bbox.x_max),
+                "y_max": float(bbox.y_max),
+            }
+        )
         cx = (bbox.x_min + bbox.x_max) / 2
         cy = (bbox.y_min + bbox.y_max) / 2
         prev = self._prev_centers.get(track.track_id)
@@ -55,26 +68,43 @@ class GeometricOrientationEstimator(OrientationEstimator):
                 timestamp=timestamp,
                 orientation_state="uncertain",
                 measurement_quality=quality,
-                supporting_geometry={"cx": cx, "cy": cy, "w": w, "h": h, "delta": 0},
+                supporting_geometry={
+                    "cx": cx,
+                    "cy": cy,
+                    "w": w,
+                    "h": h,
+                    "delta": 0,
+                    "track_generation": getattr(track, "generation", 1),
+                },
                 visible_landmark_count=0,
                 insufficient_reason="first_observation",
                 method_version=self.method_version,
+                head_bbox=_est.bbox,
+                head_roi_source=_est.source,
+                head_roi_validated=False,
             )
 
         prev_cx, _ = prev
         delta_norm = (cx - prev_cx) / max(w, 1)
         aspect = h / max(w, 1)
 
-        if aspect > self.backward_aspect and h <= self.backward_max_bbox_height:
+        reason = None
+        tall_aspect = aspect > self.backward_aspect and h <= self.backward_max_bbox_height
+        # A tall/narrow box alone is not evidence of looking backward: a
+        # stable seated person produces exactly that shape. Require actual
+        # centroid movement and non-low measurement quality; otherwise the
+        # observation is uncertain rather than a forced backward label.
+        if tall_aspect and quality != "low" and abs(delta_norm) >= abs(self.left_threshold):
             state = "backward"
+        elif tall_aspect and abs(delta_norm) < abs(self.left_threshold):
+            state = "uncertain"
+            reason = "tall_bbox_aspect_only"
         elif delta_norm < self.left_threshold:
             state = "left"
         elif delta_norm > self.right_threshold:
             state = "right"
         else:
             state = "forward"
-
-        reason = None
 
         if state == "uncertain" and reason is None:
             reason = "stable_forward"
@@ -91,8 +121,12 @@ class GeometricOrientationEstimator(OrientationEstimator):
                 "h": h,
                 "delta": delta_norm,
                 "aspect": aspect,
+                "track_generation": getattr(track, "generation", 1),
             },
             visible_landmark_count=0,
             insufficient_reason=reason,
             method_version=self.method_version,
+            head_bbox=_est.bbox,
+            head_roi_source=_est.source,
+            head_roi_validated=False,
         )

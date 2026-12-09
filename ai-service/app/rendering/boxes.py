@@ -2,6 +2,9 @@ import cv2
 
 PERSON_COLOR = (0, 200, 0)
 ORIENTATION_COLOR = (255, 128, 0)
+# BGR azure-blue used for the head ROI in both renderers.
+HEAD_ROI_COLOR = (255, 128, 0)
+HEAD_ROI_DETECTED_SOURCES = ("detected_face", "detected_haar")
 ACCUMULATING_COLOR = (0, 215, 255)
 INCIDENT_COLOR = (0, 0, 255)
 TRACKING_LOST_COLOR = (160, 160, 160)
@@ -30,6 +33,31 @@ def draw_dashed_rectangle(frame, x1, y1, x2, y2, color, thickness=2, dash=9, gap
         _segment((x1, y), (x1, min(y + dash, y2)))
         _segment((x2, y), (x2, min(y + dash, y2)))
         y += dash + gap
+    return frame
+
+
+def draw_head_roi(frame, bbox, source=None, thickness=2):
+    """Draw head ROI: solid blue when detected, dashed blue when estimated.
+
+    An estimated (geometric, top-of-person-box) ROI must never look like a
+    confirmed detection, hence the dashed style.
+    """
+    if not isinstance(bbox, dict):
+        return frame
+    try:
+        x1, y1 = int(float(bbox["x_min"])), int(float(bbox["y_min"]))
+        x2, y2 = int(float(bbox["x_max"])), int(float(bbox["y_max"]))
+    except Exception:
+        return frame
+    h, w = frame.shape[:2]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w - 1, x2), min(h - 1, y2)
+    if x2 <= x1 or y2 <= y1:
+        return frame
+    if source in HEAD_ROI_DETECTED_SOURCES:
+        cv2.rectangle(frame, (x1, y1), (x2, y2), HEAD_ROI_COLOR, thickness)
+    else:
+        draw_dashed_rectangle(frame, x1, y1, x2, y2, HEAD_ROI_COLOR, thickness)
     return frame
 
 

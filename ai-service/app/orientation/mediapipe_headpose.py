@@ -11,21 +11,55 @@ defensibly distinguish turning fully backward.
 import math
 import os
 import time
+from pathlib import Path
 
 from ..tracking.base import Track
 from .base import OrientationEstimator
+from .head_roi import HEAD_SOURCE_DETECTED_FACE, associate_faces, geometric_head_estimate
 from .models import OrientationObservation
 
 METHOD_VERSION = "mediapipe-headpose-v1"
 
 
 def rotation_to_yaw_pitch_roll(matrix) -> tuple[float, float, float]:
-    """Decompose a 4x4 facial transformation matrix to yaw/pitch/roll (deg)."""
+    """Decompose a 4x4 facial transformation matrix to yaw/pitch/roll (deg).
+
+    Convention: intrinsic ZYX (yaw about Y, then pitch about X, then roll
+    about Z), i.e. ``R = Rz(roll) @ Ry(yaw) @ Rx(pitch)`` with column
+    vectors. Under this convention ``R[2][0] = -sin(yaw)``,
+    ``R[2][1] = cos(yaw)sin(pitch)`` and ``R[1][0]/R[0][0]`` give roll.
+    The previous decomposition mixed axes (pitch and roll both read
+    ``R[2][1]``), which corrupts pitch/roll away from identity.
+    """
     r = [[float(matrix[i][j]) for j in range(3)] for i in range(3)]
-    yaw = math.degrees(math.atan2(r[2][0], r[0][0]))
-    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -r[2][1]))))
-    roll = math.degrees(math.atan2(r[2][1], r[2][2]))
+    yaw = math.degrees(math.atan2(-r[2][0], r[2][2]))
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, r[2][1]))))
+    roll = math.degrees(math.atan2(r[1][0], r[0][0]))
     return yaw, pitch, roll
+
+
+def resolve_face_model_path(model_path: str | None = None) -> str:
+    """Resolve the Face Landmarker model: explicit > env > bundled locations.
+
+    Previously only the env var was honoured and the recorded/live services
+    never passed a path, so dropping ``models/face_landmarker.task`` next to
+    the service had no effect and the estimator stayed unavailable.
+    """
+    if model_path:
+        return model_path
+    env = os.environ.get("MEDIAPIPE_FACE_MODEL_PATH", "")
+    if env:
+        return env
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[2] / "models" / "face_landmarker.task",
+        here.parents[1] / "models" / "face_landmarker.task",
+        Path(os.path.expandvars(r"%TEMP%")) / "face_landmarker.task",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return ""
 
 
 class MediaPipeHeadPoseEstimator(OrientationEstimator):
@@ -38,7 +72,7 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
         num_faces: int = 8,
         method_version: str = METHOD_VERSION,
     ):
-        self.model_path = model_path or os.environ.get("MEDIAPIPE_FACE_MODEL_PATH", "")
+        self.model_path = resolve_face_model_path(model_path)
         self.yaw_threshold = float(yaw_threshold_deg)
         self.pitch_down_threshold = float(pitch_down_threshold_deg)
         self.min_face_width_px = float(min_face_width_px)
@@ -123,45 +157,39 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
         self._frame_faces = self.detect_faces(frame_bgr)
 
     def _match_face(self, track: Track, faces: list[dict]) -> dict | None:
-        b = track.bbox.bbox
-        pcx, pcy = (b.x_min + b.x_max) / 2, (b.y_min + b.y_max) / 2
-        best, best_score = None, None
-        for face in faces:
-            fb = face["bbox"]
-            fcx, fcy = (fb["x_min"] + fb["x_max"]) / 2, (fb["y_min"] + fb["y_max"]) / 2
-            inside = b.x_min <= fcx <= b.x_max and b.y_min <= fcy <= b.y_max
-            dist = math.hypot(fcx - pcx, fcy - pcy)
-            score = (0 if inside else 1, dist)
-            if best_score is None or score < best_score:
-                best, best_score = face, score
-        if best is None or best_score[0] != 0:
-            return None
-        return best
+        # Legacy single-track path: exclusive association is only guaranteed
+        # when callers use estimate_for_tracks()/the hybrid estimator.
+        matched = associate_faces([track], faces)
+        hit = matched.get(track.track_id)
+        return hit[0] if hit else None
 
-    def estimate(self, track: Track, timestamp: float) -> OrientationObservation:
+    def _estimate_with_face(
+        self, track: Track, face: dict | None, score: float | None, timestamp: float
+    ) -> OrientationObservation:
         base = dict(
-            track_id=track.track_id,
-            timestamp=timestamp,
-            method_version=self.method_version,
+            track_id=track.track_id, timestamp=timestamp, method_version=self.method_version
         )
-        if not self.available:
-            return OrientationObservation(
-                orientation_state="unavailable",
-                measurement_quality="unavailable",
-                supporting_geometry={},
-                visible_landmark_count=0,
-                insufficient_reason=self._init_error or "unavailable",
-                **base,
-            )
-        faces = self._frame_faces if self._frame_faces is not None else []
-        face = self._match_face(track, faces)
+        person = {
+            "x_min": float(track.bbox.bbox.x_min),
+            "y_min": float(track.bbox.bbox.y_min),
+            "x_max": float(track.bbox.bbox.x_max),
+            "y_max": float(track.bbox.bbox.y_max),
+        }
+        est = geometric_head_estimate(person)
         if face is None:
             return OrientationObservation(
                 orientation_state="unavailable",
                 measurement_quality="low",
-                supporting_geometry={},
+                supporting_geometry={
+                    "head_roi_source": est.source,
+                    "head_bbox": est.bbox,
+                    "track_generation": getattr(track, "generation", 1),
+                },
                 visible_landmark_count=0,
                 insufficient_reason="no_face_matched_to_track",
+                head_bbox=est.bbox,
+                head_roi_source=est.source,
+                head_roi_validated=False,
                 **base,
             )
         fb = face["bbox"]
@@ -170,9 +198,22 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
             return OrientationObservation(
                 orientation_state="uncertain",
                 measurement_quality="low",
-                supporting_geometry={"face_width_px": face_w, "yaw_deg": face["yaw_deg"]},
+                supporting_geometry={
+                    "face_width_px": face_w,
+                    "yaw_deg": face["yaw_deg"],
+                    "face_bbox": fb,
+                    "head_roi_source": HEAD_SOURCE_DETECTED_FACE,
+                    "match_score": score,
+                    "track_generation": getattr(track, "generation", 1),
+                },
                 visible_landmark_count=face["landmark_count"],
                 insufficient_reason="face_too_small_or_no_pose_matrix",
+                head_bbox=dict(fb),
+                head_roi_source=HEAD_SOURCE_DETECTED_FACE,
+                head_roi_validated=True,
+                yaw_deg=face["yaw_deg"],
+                pitch_deg=face["pitch_deg"],
+                roll_deg=face["roll_deg"],
                 **base,
             )
         yaw, pitch, roll = face["yaw_deg"], face["pitch_deg"], face["roll_deg"]
@@ -195,12 +236,62 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
                 "face_bbox": fb,
                 "face_width_px": face_w,
                 "inference_ms": self.last_inference_ms,
+                "head_roi_source": HEAD_SOURCE_DETECTED_FACE,
+                "match_score": score,
+                "track_generation": getattr(track, "generation", 1),
             },
             visible_landmark_count=face["landmark_count"],
             insufficient_reason=None,
+            head_bbox=dict(fb),
+            head_roi_source=HEAD_SOURCE_DETECTED_FACE,
+            head_roi_validated=True,
+            yaw_deg=yaw,
+            pitch_deg=pitch,
+            roll_deg=roll,
             **base,
         )
 
+    def estimate(self, track: Track, timestamp: float) -> OrientationObservation:
+        base = dict(
+            track_id=track.track_id,
+            timestamp=timestamp,
+            method_version=self.method_version,
+        )
+        if not self.available:
+            person = {
+                "x_min": float(track.bbox.bbox.x_min),
+                "y_min": float(track.bbox.bbox.y_min),
+                "x_max": float(track.bbox.bbox.x_max),
+                "y_max": float(track.bbox.bbox.y_max),
+            }
+            est = geometric_head_estimate(person)
+            return OrientationObservation(
+                orientation_state="unavailable",
+                measurement_quality="unavailable",
+                supporting_geometry={
+                    "head_roi_source": est.source,
+                    "head_bbox": est.bbox,
+                    "track_generation": getattr(track, "generation", 1),
+                },
+                visible_landmark_count=0,
+                insufficient_reason=self._init_error or "unavailable",
+                head_bbox=est.bbox,
+                head_roi_source=est.source,
+                head_roi_validated=False,
+                **base,
+            )
+        faces = self._frame_faces if self._frame_faces is not None else []
+        face = self._match_face(track, faces)
+        return self._estimate_with_face(track, face, None, timestamp)
+
     def estimate_for_tracks(self, frame_bgr, tracks: list[Track], timestamp: float):
         self.set_frame(frame_bgr)
-        return [self.estimate(tr, timestamp) for tr in tracks]
+        if not self.available:
+            return [self.estimate(tr, timestamp) for tr in tracks]
+        matched = associate_faces(tracks, self._frame_faces or [])
+        out = []
+        for tr in tracks:
+            hit = matched.get(tr.track_id)
+            face, score = hit if hit else (None, None)
+            out.append(self._estimate_with_face(tr, face, score, timestamp))
+        return out

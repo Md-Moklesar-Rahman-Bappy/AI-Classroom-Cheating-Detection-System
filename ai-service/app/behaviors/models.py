@@ -56,6 +56,7 @@ class TwoFrameEvidence:
     last_detection_bbox: dict | None = None
     last_detection_frame_path: str = ""
     absence_processed_frames: int = 0
+    absence_seconds: float | None = None
     absence_source_frames: list[int] = field(default_factory=list)
     bbox_format: str = "xyxy"
     processed_frame_size: dict = field(default_factory=lambda: {"width": 640, "height": 360})
@@ -94,3 +95,13 @@ class BehaviorEvent:
     absence_processed_frames: int = 0
     seat_validation: dict | None = None
     experimental: bool = False
+    absence_seconds: float | None = None
+    track_generation: int = 1
+    # Head-orientation evidence at trigger time (None when not observed).
+    head_bbox: dict | None = None
+    head_roi_source: str | None = None
+    trigger_orientation_state: str | None = None
+    trigger_measurement_quality: str | None = None
+    yaw_deg: float | None = None
+    pitch_deg: float | None = None
+    roll_deg: float | None = None

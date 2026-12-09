@@ -22,3 +22,21 @@ class BehaviorConfig:
     b4_requires_seat_roi: bool = True
     buffer_max_gap_frames: int = 120
     multiple_persons_cooldown_frames: int = 90
+    # Optional real-time (seconds) equivalents of the frame thresholds above.
+    # When set by production wiring (settings -> main.py) and the caller
+    # supplies timestamps, time-based comparisons are used so equivalent
+    # durations behave identically at any source FPS and any
+    # process_every_n_frames. When None (direct/config-default use in unit
+    # tests and legacy callers), the frame thresholds apply unchanged.
+    cooldown_seconds: float | None = None
+    leaving_absence_seconds: float | None = None
+    tracking_lost_seconds: float | None = None
+    tracking_lost_cooldown_seconds: float | None = None
+    buffer_max_gap_seconds: float | None = None
+    multiple_persons_cooldown_seconds: float | None = None
+    # Minimum real-time span covered by *reliable supporting* observations
+    # before B1/B2/B3 may fire. Prevents a burst of same-timestamp/rapid
+    # frames (e.g. live mode without frame skipping) from satisfying the
+    # frame-count duration instantly. None disables the check (unit tests,
+    # legacy callers); production wiring sets it from settings.
+    min_support_duration_seconds: float | None = None

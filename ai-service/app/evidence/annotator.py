@@ -1,7 +1,12 @@
 import cv2
 import numpy as np
 
-from ..rendering.boxes import PERSON_COLOR, draw_dashed_rectangle, draw_label_chip
+from ..rendering.boxes import (
+    PERSON_COLOR,
+    draw_dashed_rectangle,
+    draw_head_roi,
+    draw_label_chip,
+)
 
 COLOR_POLICY = {
     "D1": PERSON_COLOR,
@@ -294,10 +299,22 @@ class EvidenceAnnotator:
             x2, y2 = min(w - 1, x2), min(h - 1, y2)
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 3)
             cv2.rectangle(out, (x1 - 1, y1 - 1), (x2 + 1, y2 + 1), (255, 255, 255), 1)
+            # Head ROI (blue): solid when detected, dashed when estimated.
+            head_bbox = getattr(event, "head_bbox", None)
+            if head_bbox:
+                draw_head_roi(out, head_bbox, getattr(event, "head_roi_source", None), 2)
             label1 = f"Track #{track_id}" if track_id is not None else "Subject"
             label2 = full_label
             label3 = f"Frame {frame_number}  t={float(timestamp):.1f}s"
             labels = [label1, label2, label3]
+            trig_state = getattr(event, "trigger_orientation_state", None)
+            trig_quality = getattr(event, "trigger_measurement_quality", None)
+            sup_count = getattr(event, "supporting_observations", None)
+            if trig_state or trig_quality or sup_count is not None:
+                labels.append(f"Head: {trig_state or '?'} q:{trig_quality or '?'} sup:{sup_count}")
+            src_name = getattr(event, "head_roi_source", None)
+            if src_name == "estimated_geometric":
+                labels.append("Head ROI estimated (not detected)")
             font = cv2.FONT_HERSHEY_SIMPLEX
             scale = 0.5
             thickness = 1

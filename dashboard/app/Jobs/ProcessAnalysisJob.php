@@ -37,7 +37,9 @@ class ProcessAnalysisJob implements ShouldQueue
         if (! $job) {
             return;
         }
-        if (! in_array($job->status, ['pending', 'queued'])) {
+        $alreadySubmitted = ! empty($job->remote_job_id);
+        if (! in_array($job->status, ['pending', 'queued'])
+            && ! ($job->status === 'processing' && $alreadySubmitted)) {
             return;
         }
         $correlationId = $this->correlationId ?: (string) Str::uuid();
@@ -142,65 +144,84 @@ class ProcessAnalysisJob implements ShouldQueue
             }
             $job->update(['status' => 'processing', 'remote_status' => 'PROCESSING', 'started_at' => now(), 'progress_percent' => 5]);
             AuditHelper::log('job_processing', 'analysis_job', (string) $job->id, 'success', ['file_size' => $size, 'correlation_id' => $correlationId]);
-            // Prevent duplicate submission via correlation_id / remote_job_id
-            if ($job->remote_job_id) {
-                Log::info('Duplicate submission prevented', ['job_id' => $job->id, 'remote_job_id' => $job->remote_job_id]);
+            // Already submitted remotely (e.g. SyncAnalysisJob retry): do not
+            // resubmit; fetch the remote result and sync it idempotently.
+            if ($alreadySubmitted) {
+                $remoteId = $job->remote_job_id;
+                $final = $client->getJob($remoteId, $correlationId);
+                $finalStatus = $final['status'] ?? 'processing';
+                if ($finalStatus === 'cancelled') {
+                    $job->update(['status' => 'cancelled', 'remote_status' => 'CANCELLED', 'progress_percent' => 100, 'completed_at' => now()]);
 
-                return;
-            }
-            // Prepare metadata for secure transfer
-            $mimeType = $videoAsset->mime_type ?? mime_content_type($filePath) ?: 'video/mp4';
-            $fileSize = filesize($filePath);
-            $checksum = hash_file('sha256', $filePath);
-            $modelVersion = $job->modelVersion ? $job->modelVersion->weight_filename : 'yolo11n.pt';
-            $config = $job->config ?? ['width' => 640, 'height' => 360, 'process_every_n_frames' => 3];
-            $job->update(['remote_status' => 'SUBMITTED', 'remote_progress' => 5]);
-            AuditHelper::log('job_submitted', 'analysis_job', (string) $job->id, 'success', ['correlation_id' => $correlationId, 'file_size' => $fileSize]);
-            $result = $client->createRecordedJob($filePath, $videoAsset->original_filename, $correlationId, $mimeType, $fileSize, $checksum, $modelVersion, $config, $job->id);
-            $remoteId = $result['job_id'] ?? null;
-            if (! $remoteId) {
-                throw new \RuntimeException('No remote job ID returned from AI service (response: '.json_encode($result).')');
-            }
-            $job->update(['remote_job_id' => $remoteId, 'remote_status' => strtoupper($result['status'] ?? 'PROCESSING'), 'progress_percent' => $result['progress_percent'] ?? 10, 'correlation_id' => $correlationId]);
-            AuditHelper::log('job_remote_created', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $result['status'] ?? 'processing', 'correlation_id' => $correlationId]);
-            // Poll for completion (AI service processes synchronously, but we poll to sync)
-            $attempts = 0;
-            while ($attempts < 30) {
-                if (! app()->environment('testing')) {
-                    sleep(2);
+                    return;
                 }
-                $attempts++;
-                try {
-                    $remote = $client->getJob($remoteId, $correlationId);
-                    $status = $remote['status'] ?? 'processing';
-                    $progress = $remote['progress_percent'] ?? $job->progress_percent;
-                    $job->update(['remote_status' => $status, 'remote_progress' => $progress, 'progress_percent' => min(95, $progress)]);
-                    if (in_array($status, ['completed', 'failed', 'cancelled'])) {
+                if ($finalStatus === 'failed') {
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
+
+                    return;
+                }
+                if ($finalStatus !== 'completed') {
+                    $job->update(['remote_status' => strtoupper((string) $finalStatus), 'remote_progress' => $final['progress_percent'] ?? $job->remote_progress, 'status' => 'processing']);
+
+                    return;
+                }
+                // Completed remotely: fall through to the shared sync below.
+            }
+            if (! $alreadySubmitted) {
+                // Prepare metadata for secure transfer
+                $mimeType = $videoAsset->mime_type ?? mime_content_type($filePath) ?: 'video/mp4';
+                $fileSize = filesize($filePath);
+                $checksum = hash_file('sha256', $filePath);
+                $modelVersion = $job->modelVersion ? $job->modelVersion->weight_filename : 'yolo11n.pt';
+                $config = $job->config ?? ['width' => 640, 'height' => 360, 'process_every_n_frames' => 3];
+                $job->update(['remote_status' => 'SUBMITTED', 'remote_progress' => 5]);
+                AuditHelper::log('job_submitted', 'analysis_job', (string) $job->id, 'success', ['correlation_id' => $correlationId, 'file_size' => $fileSize]);
+                $result = $client->createRecordedJob($filePath, $videoAsset->original_filename, $correlationId, $mimeType, $fileSize, $checksum, $modelVersion, $config, $job->id);
+                $remoteId = $result['job_id'] ?? null;
+                if (! $remoteId) {
+                    throw new \RuntimeException('No remote job ID returned from AI service (response: '.json_encode($result).')');
+                }
+                $job->update(['remote_job_id' => $remoteId, 'remote_status' => strtoupper($result['status'] ?? 'PROCESSING'), 'progress_percent' => $result['progress_percent'] ?? 10, 'correlation_id' => $correlationId]);
+                AuditHelper::log('job_remote_created', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $result['status'] ?? 'processing', 'correlation_id' => $correlationId]);
+                // Poll for completion (AI service processes synchronously, but we poll to sync)
+                $attempts = 0;
+                while ($attempts < 30) {
+                    if (! app()->environment('testing')) {
+                        sleep(2);
+                    }
+                    $attempts++;
+                    try {
+                        $remote = $client->getJob($remoteId, $correlationId);
+                        $status = $remote['status'] ?? 'processing';
+                        $progress = $remote['progress_percent'] ?? $job->progress_percent;
+                        $job->update(['remote_status' => $status, 'remote_progress' => $progress, 'progress_percent' => min(95, $progress)]);
+                        if (in_array($status, ['completed', 'failed', 'cancelled'])) {
+                            break;
+                        }
+                    } catch (\Throwable $e) {
+                        Log::warning('Poll failed', ['job_id' => $job->id, 'error' => $e->getMessage()]);
+                        if ($attempts >= 5) {
+                            throw $e;
+                        }
+                    }
+                    if (app()->environment('testing')) {
                         break;
                     }
-                } catch (\Throwable $e) {
-                    Log::warning('Poll failed', ['job_id' => $job->id, 'error' => $e->getMessage()]);
-                    if ($attempts >= 5) {
-                        throw $e;
-                    }
                 }
-                if (app()->environment('testing')) {
-                    break;
+                $final = $client->getJob($remoteId, $correlationId);
+                $finalStatus = $final['status'] ?? 'failed';
+                if ($finalStatus === 'cancelled') {
+                    $job->update(['status' => 'cancelled', 'remote_status' => 'CANCELLED', 'progress_percent' => 100, 'completed_at' => now()]);
+                    AuditHelper::log('job_cancelled', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'correlation_id' => $correlationId]);
+
+                    return;
                 }
-            }
-            $final = $client->getJob($remoteId, $correlationId);
-            $finalStatus = $final['status'] ?? 'failed';
-            if ($finalStatus === 'cancelled') {
-                $job->update(['status' => 'cancelled', 'remote_status' => 'CANCELLED', 'progress_percent' => 100, 'completed_at' => now()]);
-                AuditHelper::log('job_cancelled', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'correlation_id' => $correlationId]);
+                if ($finalStatus === 'failed') {
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
+                    AuditHelper::log('job_remote_failed', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'failure_reason' => $final['failure_reason'] ?? 'unknown']);
 
-                return;
-            }
-            if ($finalStatus === 'failed') {
-                $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
-                AuditHelper::log('job_remote_failed', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'failure_reason' => $final['failure_reason'] ?? 'unknown']);
-
-                return;
+                    return;
+                }
             }
             // Success: sync events, metrics, evidence
             $eventsData = $client->getEvents($remoteId, $correlationId);
@@ -212,12 +233,16 @@ class ProcessAnalysisJob implements ShouldQueue
                 Log::warning('evidence fetch failed, fallback to FS only', ['job_id' => $job->id, 'error' => $e->getMessage()]);
                 $evidenceData = ['data' => []];
             }
+            // Multiple evidence items can belong to one remote event (e.g.
+            // trigger + last-detected two-frame evidence for S3/B4): group
+            // them as a list so none is overwritten.
             $evidenceByEventId = [];
             foreach (($evidenceData['data'] ?? []) as $ed) {
                 if (isset($ed['event_id'])) {
-                    $evidenceByEventId[$ed['event_id']] = $ed;
+                    $evidenceByEventId[$ed['event_id']][] = $ed;
                 }
             }
+            $hasRemoteEventId = Schema::hasColumn('detection_events', 'remote_event_id');
             $imported = 0;
             foreach (($eventsData['data'] ?? $eventsData['events'] ?? []) as $ev) {
                 $verifiedBbox = $ev['bbox'] ?? $ev['associated_track_bbox'] ?? null;
@@ -240,22 +265,35 @@ class ProcessAnalysisJob implements ShouldQueue
                 }
                 $raw = $ev['event_type'] ?? $ev['event_code'] ?? 'D2';
                 $typeMap = ['Mobile Phone Detected' => 'D2', 'Person Detected' => 'D1', 'Multiple Persons Detected' => 'D3', 'Repeated Looking Left' => 'B1', 'Looking Left' => 'B1', 'Repeated Looking Right' => 'B2', 'Looking Right' => 'B2', 'Looking Backward' => 'B3', 'Leaving Seat' => 'B4', 'Possible Seat Departure' => 'B4', 'Excessive Head Movement' => 'B5', 'Normal' => 'S1', 'Insufficient Evidence' => 'S2', 'Tracking Lost' => 'S3'];
-                $code = $ev['event_code'] ?? $typeMap[$raw] ?? (in_array($raw, ['D1', 'D2', 'D3', 'B1', 'B2', 'B3', 'B4', 'B5', 'S1', 'S2', 'S3']) ? $raw : 'B1');
+                $code = $ev['event_code'] ?? $typeMap[$raw] ?? (in_array($raw, ['D1', 'D2', 'D3', 'B1', 'B2', 'B3', 'B4', 'B5', 'S1', 'S2', 'S3']) ? $raw : 'S2');
                 $mapped = $code;
-                // idempotent sync via event_id
-                $exists = DetectionEvent::where('id', $ev['event_id'] ?? null)->exists();
-                if (isset($ev['event_id']) && $exists) {
+                $remoteEventId = $ev['event_id'] ?? null;
+                $startFrame = $ev['start_frame'] ?? $ev['frame_number'] ?? null;
+                // Idempotent sync by remote event id (never the local PK:
+                // remote ids are UUIDs, unrelated to auto-increment ids).
+                $existingEvent = null;
+                if ($remoteEventId !== null && $hasRemoteEventId) {
+                    $existingEvent = DetectionEvent::where('analysis_job_id', $job->id)
+                        ->where('remote_event_id', (string) $remoteEventId)->first();
+                }
+                if ($existingEvent) {
+                    // Backfill any evidence that failed on a previous attempt
+                    // (copyEvidence itself is idempotent by evidence_id).
+                    foreach (($evidenceByEventId[$remoteEventId] ?? []) as $evEvidence) {
+                        $this->copyEvidence($job, $existingEvent, $ev, $correlationId, $evEvidence);
+                    }
+
                     continue;
                 }
                 // Also check duplicate by job + track + type + start_frame
-                $dup = DetectionEvent::where('analysis_job_id', $job->id)->where('event_type', $mapped)->where('temporary_track_id', $ev['track_id'] ?? $ev['frame_number'] ?? 0)->where('started_at_frame', $ev['frame_number'] ?? $ev['start_frame'] ?? 0)->exists();
+                $dup = DetectionEvent::where('analysis_job_id', $job->id)->where('event_type', $mapped)->where('temporary_track_id', $ev['track_id'] ?? $ev['frame_number'] ?? 0)->where('started_at_frame', $startFrame ?? 0)->exists();
                 if ($dup) {
                     continue;
                 }
                 // State-machine B4/S3 deduplication BEFORE database save: suppress repeated B4/S3 for same track while still absent
                 if (in_array($mapped, ['B4', 'S3'])) {
                     $trackIdForDedup = $ev['track_id'] ?? 0;
-                    $curFrame = $ev['frame_number'] ?? $ev['start_frame'] ?? 0;
+                    $curFrame = $ev['frame_number'] ?? $ev['end_frame'] ?? $ev['start_frame'] ?? 0;
                     $lastSame = DetectionEvent::where('analysis_job_id', $job->id)->where('temporary_track_id', $trackIdForDedup)->where('event_type', $mapped)->orderByDesc('started_at_frame')->first();
                     if ($lastSame) {
                         $gap = $curFrame - ($lastSame->started_at_frame ?? 0);
@@ -270,7 +308,7 @@ class ProcessAnalysisJob implements ShouldQueue
                         }
                     }
                 }
-                $detection = DetectionEvent::create([
+                $eventInsert = [
                     'exam_session_id' => $job->exam_session_id,
                     'analysis_job_id' => $job->id,
                     'model_version_id' => $job->model_version_id,
@@ -278,18 +316,40 @@ class ProcessAnalysisJob implements ShouldQueue
                     'temporary_track_id' => $ev['track_id'] ?? 1,
                     'event_type' => $mapped,
                     'event_status' => 'active',
-                    'started_at_frame' => $ev['frame_number'] ?? $ev['start_frame'] ?? null,
-                    'ended_at_frame' => $ev['frame_number'] ?? $ev['end_frame'] ?? null,
-                    'started_at_seconds' => $ev['timestamp_seconds'] ?? $ev['start_time'] ?? null,
-                    'ended_at_seconds' => $ev['timestamp_seconds'] ?? $ev['end_time'] ?? null,
+                    'started_at_frame' => $ev['start_frame'] ?? $ev['frame_number'] ?? null,
+                    'ended_at_frame' => $ev['end_frame'] ?? $ev['frame_number'] ?? null,
+                    'started_at_seconds' => $ev['start_time'] ?? $ev['timestamp_seconds'] ?? null,
+                    'ended_at_seconds' => $ev['end_time'] ?? $ev['timestamp_seconds'] ?? null,
+                    'trigger_frame_number' => $ev['trigger_frame_number'] ?? $ev['frame_number'] ?? $ev['end_frame'] ?? null,
+                    'trigger_timestamp' => $ev['trigger_timestamp'] ?? $ev['timestamp_seconds'] ?? $ev['end_time'] ?? null,
+                    'last_detection_frame_number' => $ev['last_detection_frame_number'] ?? null,
+                    'last_detection_timestamp' => $ev['last_detection_timestamp'] ?? null,
+                    'absence_processed_frames' => $ev['absence_processed_frames'] ?? ($ev['two_frame_evidence']['absence_processed_frames'] ?? null),
+                    'temporal_status' => $ev['temporal_status'] ?? null,
+                    'track_generation' => isset($ev['track_generation']) ? (int) $ev['track_generation'] : null,
                     'confidence' => $ev['confidence'] ?? null,
-                    'rule_score' => $ev['confidence'] ?? null,
+                    // Detector confidence is not a rule score; no rule score
+                    // is produced by the AI service, so leave it null rather
+                    // than copying confidence into an unrelated field.
+                    'rule_score' => null,
                     'evidence_available' => false,
                     'review_status' => 'pending',
-                ]);
+                ];
+                // Nullable-inserts only: some temporal columns are NOT NULL
+                // without defaults, so omit them when the payload has none.
+                foreach (['temporal_status', 'track_generation', 'absence_processed_frames', 'last_detection_frame_number', 'last_detection_timestamp', 'trigger_frame_number', 'trigger_timestamp'] as $optionalKey) {
+                    if (($eventInsert[$optionalKey] ?? null) === null) {
+                        unset($eventInsert[$optionalKey]);
+                    }
+                }
+                $detection = DetectionEvent::create($eventInsert);
+                if ($hasRemoteEventId && $remoteEventId !== null) {
+                    $detection->forceFill(['remote_event_id' => (string) $remoteEventId])->save();
+                }
                 $imported++;
-                $evEvidence = $evidenceByEventId[$ev['event_id'] ?? ''] ?? null;
-                $this->copyEvidence($job, $detection, $ev, $correlationId, $evEvidence);
+                foreach (($evidenceByEventId[$remoteEventId] ?? []) as $evEvidence) {
+                    $this->copyEvidence($job, $detection, $ev, $correlationId, $evEvidence);
+                }
             }
             // Save metrics
             $metrics = $metricsData['metrics'] ?? [];
@@ -343,6 +403,17 @@ class ProcessAnalysisJob implements ShouldQueue
 
                 return;
             }
+            // Idempotence: skip if this remote evidence was already imported
+            // for this event (matched by evidence_id in debug_json).
+            $alreadyImported = EventEvidence::where('detection_event_id', $event->id)
+                ->get(['debug_json'])->contains(function ($row) use ($evidenceMeta) {
+                    $dbg = is_string($row->debug_json) ? json_decode($row->debug_json, true) : $row->debug_json;
+
+                    return is_array($dbg) && ($dbg['evidence_id'] ?? null) === ($evidenceMeta['evidence_id'] ?? null);
+                });
+            if ($alreadyImported) {
+                return;
+            }
             $aiEvidenceBase = base_path('../ai-service/evidence');
             $remoteJobId = $job->remote_job_id;
             $aiEvidencePath = $aiEvidenceBase.'/'.$remoteJobId;
@@ -376,8 +447,12 @@ class ProcessAnalysisJob implements ShouldQueue
                 return;
             }
             $actualChecksum = hash_file('sha256', $src);
-            if ($expectedChecksum && strtolower($actualChecksum) !== strtolower($expectedChecksum)) {
-                Log::warning('Evidence checksum mismatch', ['event_id' => $event->id, 'evidence_id' => $evidenceId, 'expected' => substr($expectedChecksum, 0, 12), 'actual' => substr($actualChecksum, 0, 12)]);
+            $integrityStatus = 'unverified';
+            if ($expectedChecksum) {
+                $integrityStatus = strtolower($actualChecksum) === strtolower($expectedChecksum) ? 'verified' : 'checksum_mismatch';
+                if ($integrityStatus !== 'verified') {
+                    Log::warning('Evidence checksum mismatch', ['event_id' => $event->id, 'evidence_id' => $evidenceId, 'expected' => substr($expectedChecksum, 0, 12), 'actual' => substr($actualChecksum, 0, 12)]);
+                }
             }
             $bboxForOverlay = $evidenceMeta['bbox'] ?? $evData['bbox'] ?? $evData['associated_track_bbox'] ?? null;
             $validatedBbox = $this->validateBbox($bboxForOverlay);
@@ -399,21 +474,57 @@ class ProcessAnalysisJob implements ShouldQueue
                 $hasBbox = Schema::hasColumn('event_evidence', 'bbox_json');
                 $hasType = Schema::hasColumn('event_evidence', 'event_type');
                 $hasDebug = Schema::hasColumn('event_evidence', 'debug_json');
+                $hasRenderMode = Schema::hasColumn('event_evidence', 'render_mode');
+                $hasTemporal = Schema::hasColumn('event_evidence', 'trigger_frame_number');
+                $hasIntegrity = Schema::hasColumn('event_evidence', 'integrity_status');
             } catch (\Throwable $e) {
                 $hasBbox = false;
                 $hasType = false;
                 $hasDebug = false;
+                $hasRenderMode = false;
+                $hasTemporal = false;
+                $hasIntegrity = false;
+            }
+            $renderMode = $evidenceMeta['render_mode'] ?? null;
+            if ($renderMode === null) {
+                $renderMode = (isset($evidenceMeta['frame_number']) && isset($evidenceMeta['trigger_frame_number'])
+                    && (int) $evidenceMeta['frame_number'] !== (int) $evidenceMeta['trigger_frame_number'])
+                    ? 'last_detected' : 'trigger';
             }
             $evDataForInsert = [
                 'detection_event_id' => $event->id,
                 'file_path' => $destPath,
                 'file_type' => 'snapshot',
-                'frame_number' => $event->started_at_frame,
-                'captured_at_seconds' => $evData['timestamp_seconds'] ?? $evData['start_time'] ?? null,
+                'frame_number' => $evidenceMeta['frame_number'] ?? $event->started_at_frame,
+                'captured_at_seconds' => $evidenceMeta['timestamp_seconds'] ?? $evData['timestamp_seconds'] ?? $evData['start_time'] ?? null,
                 'width' => $evidenceMeta['rendered_frame_size']['width'] ?? 640,
                 'height' => $evidenceMeta['rendered_frame_size']['height'] ?? 360,
                 'checksum_sha256' => $localChecksum,
             ];
+            if ($hasRenderMode) {
+                $evDataForInsert['render_mode'] = $renderMode;
+            }
+            if ($hasIntegrity) {
+                $evDataForInsert['integrity_status'] = $integrityStatus === 'verified' ? 'verified' : $integrityStatus;
+                if (Schema::hasColumn('event_evidence', 'completeness_status')) {
+                    $evDataForInsert['completeness_status'] = 'complete';
+                }
+            }
+            if ($hasTemporal) {
+                $evDataForInsert['trigger_frame_number'] = $evidenceMeta['trigger_frame_number'] ?? $evData['trigger_frame_number'] ?? $event->trigger_frame_number ?? $event->started_at_frame;
+                $evDataForInsert['last_detection_frame_number'] = $evidenceMeta['last_detection_frame_number'] ?? $evidenceMeta['last_valid_detection_frame'] ?? $evData['last_detection_frame_number'] ?? null;
+                $lastDetBbox = $evidenceMeta['last_detection_bbox'] ?? $evData['last_detection_bbox'] ?? $validatedBbox;
+                if (Schema::hasColumn('event_evidence', 'last_detection_bbox_json')) {
+                    $evDataForInsert['last_detection_bbox_json'] = $lastDetBbox ? json_encode($lastDetBbox) : null;
+                }
+                $twoFrame = $evData['two_frame_evidence'] ?? $evidenceMeta['two_frame_evidence'] ?? null;
+                if (Schema::hasColumn('event_evidence', 'two_frame_evidence_json') && $twoFrame) {
+                    $evDataForInsert['two_frame_evidence_json'] = json_encode($twoFrame);
+                }
+                if (Schema::hasColumn('event_evidence', 'absence_source_frames_json') && isset($twoFrame['absence_source_frames'])) {
+                    $evDataForInsert['absence_source_frames_json'] = json_encode($twoFrame['absence_source_frames']);
+                }
+            }
             if ($hasBbox) {
                 $evDataForInsert['bbox_json'] = $validatedBbox ? json_encode($validatedBbox) : null;
             }

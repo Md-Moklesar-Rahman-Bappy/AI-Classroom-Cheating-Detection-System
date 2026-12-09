@@ -3,6 +3,27 @@
 
 > AI-assisted examination surveillance system designed to detect predefined suspicious examination events using computer vision, object detection, tracking, and behavioral analysis.
 
+## Final stability update (2026-12-09)
+
+A stability verification pass made the temporal rules timestamp-based
+(seconds equivalents for cooldown/absence/minimum-support-duration, with the
+frame thresholds retained as fallback), separated processed-observation
+absence ticks from source-frame spans in B4/S3 evidence, made
+`hybrid-v1` the default head-pose method (MediaPipe detected face → Haar
+detected ROI (uncertain) → explicitly unvalidated geometric estimate, one
+factory for recorded and live modes), keyed Laravel evidence sync by
+`remote_event_id` with resume-on-retry and multi-frame evidence import, and
+fixed interleaved-episode incident grouping. Verified exactly:
+Python 220 passed (all 24 files, in batches), Laravel 247 passed
+(919 assertions), Ruff/Black/Pint/Composer/`npm run build` clean, AI health
+OK. Head-pose accuracy on real footage is **not** claimed (no usable local
+video for the runtime probe). Details: `docs/FINAL_STABILITY_AUDIT.md`,
+`docs/TEMPORAL_EVENT_STABILITY_AUDIT.md`,
+`docs/HEAD_POSE_TRACKING_STABILITY_AUDIT.md`,
+`docs/EVIDENCE_SYNC_STABILITY_AUDIT.md`,
+`docs/INCIDENT_REVIEW_STABILITY_AUDIT.md`,
+`docs/FINAL_STABILITY_TEST_REPORT.md`.
+
 ## Corrective pipeline update (2026-12-09)
 
 Event reliability and review workflow were corrected without replacing the

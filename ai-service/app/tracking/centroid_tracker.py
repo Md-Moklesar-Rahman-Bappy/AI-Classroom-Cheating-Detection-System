@@ -105,6 +105,7 @@ class SimpleCentroidTracker(Tracker):
             self.generations[tid] = self.generations.get(best_old, 1) + 1
         else:
             self.generations[tid] = 1
+        track.generation = self.generations[tid]
         return track
 
     def update(self, detections: list[DetectionResult]) -> list[Track]:
@@ -116,28 +117,33 @@ class SimpleCentroidTracker(Tracker):
             return list(self.tracks.values())
 
         unmatched_tracks = set(self.tracks.keys())
-        unmatched_dets = []
-        for det in person_dets:
+        # Global greedy assignment over all (track, detection) pairs sorted
+        # by centroid distance. The previous detection-order greedy let an
+        # early detection steal a track belonging to a later, closer
+        # detection, causing avoidable switches with multiple/overlapping
+        # persons. Still anonymous (no identity/appearance embedding).
+        pairs: list[tuple[float, int, int]] = []
+        for di, det in enumerate(person_dets):
             cx, cy = _centroid(det.bbox)
-            best_id = None
-            best_dist = float("inf")
             for tid in list(unmatched_tracks):
-                tr = self.tracks[tid]
-                tcx, tcy = _centroid(tr.bbox.bbox)
+                tcx, tcy = _centroid(self.tracks[tid].bbox.bbox)
                 dist = math.hypot(cx - tcx, cy - tcy)
-                if dist < best_dist and dist < self.max_distance:
-                    best_dist = dist
-                    best_id = tid
-            if best_id is not None:
-                tr = self.tracks[best_id]
-                tr.bbox = det
-                tr.hits += 1
-                tr.missing = 0
-                tr.age += 1
-                self.last_seen_frame[best_id] = current_frame
-                unmatched_tracks.remove(best_id)
-            else:
-                unmatched_dets.append(det)
+                if dist < self.max_distance:
+                    pairs.append((dist, tid, di))
+        pairs.sort(key=lambda p: (p[0], p[1], p[2]))
+        matched_det_idx: set[int] = set()
+        for _dist, tid, di in pairs:
+            if tid not in unmatched_tracks or di in matched_det_idx:
+                continue
+            tr = self.tracks[tid]
+            tr.bbox = person_dets[di]
+            tr.hits += 1
+            tr.missing = 0
+            tr.age += 1
+            self.last_seen_frame[tid] = current_frame
+            unmatched_tracks.remove(tid)
+            matched_det_idx.add(di)
+        unmatched_dets = [det for di, det in enumerate(person_dets) if di not in matched_det_idx]
 
         for tid in list(unmatched_tracks):
             tr = self.tracks[tid]

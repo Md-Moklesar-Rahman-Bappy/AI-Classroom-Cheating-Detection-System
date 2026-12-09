@@ -56,6 +56,7 @@ class DetectionEvent:
     event_category: str = "detection"
     person_count: int = 1
     person_bboxes: list | None = None
+    track_generation: int = 1
 
     @staticmethod
     def create_mobile_phone(
@@ -68,6 +69,7 @@ class DetectionEvent:
         bbox: dict,
         track_id: int | None = None,
         associated_track_bbox: dict | None = None,
+        track_generation: int = 1,
     ) -> "DetectionEvent":
         phone_bbox = dict(bbox)
         effective_bbox = dict(associated_track_bbox) if associated_track_bbox else dict(bbox)
@@ -88,6 +90,7 @@ class DetectionEvent:
             requires_review=True,
             created_at=time.time(),
             event_category="detection",
+            track_generation=int(track_generation or 1),
         )
 
     @staticmethod
@@ -133,6 +136,7 @@ class DetectionEvent:
     ) -> "DetectionEvent":
         primary_tid = track_ids[0] if track_ids else None
         boxes = [dict(b) for b in person_bboxes] if person_bboxes else [dict(bbox)]
+        primary_bbox = dict(bbox)
         return DetectionEvent(
             event_id=str(uuid.uuid4()),
             job_id=job_id,
@@ -143,9 +147,9 @@ class DetectionEvent:
             class_id=0,
             class_name="person",
             confidence=confidence,
-            bbox=dict(boxes[0]),
+            bbox=primary_bbox,
             track_id=primary_tid,
-            associated_track_bbox=dict(boxes[0]),
+            associated_track_bbox=dict(primary_bbox),
             phone_bbox=None,
             requires_review=False,
             created_at=time.time(),

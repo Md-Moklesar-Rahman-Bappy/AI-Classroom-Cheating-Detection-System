@@ -11,6 +11,7 @@ class Track:
     age: int = 0
     hits: int = 1
     missing: int = 0
+    generation: int = 1
 
 
 class Tracker(ABC):

@@ -7,6 +7,7 @@ use App\Models\DetectionEvent;
 use App\Models\VideoAsset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 
 class PlaybackController extends Controller
 {
@@ -72,7 +73,23 @@ class PlaybackController extends Controller
     public function stream(VideoAsset $videoAsset, Request $request)
     {
         $this->authorize('view', $videoAsset);
-        $fullPath = storage_path('app/'.$videoAsset->stored_path);
+        // VideoAsset stores the file as stored_filename under the local
+        // disk's video_assets/ directory (there is no stored_path column).
+        $relative = $videoAsset->stored_filename
+            ? 'video_assets/'.$videoAsset->stored_filename
+            : ($videoAsset->stored_path ?? null);
+        if (! $relative) {
+            abort(404);
+        }
+        $disk = Storage::disk('local');
+        $fullPath = $disk->exists($relative) ? $disk->path($relative) : storage_path('app/'.$relative);
+        if (! file_exists($fullPath) && $videoAsset->stored_filename) {
+            $publicDisk = Storage::disk('public');
+            $publicPath = $publicDisk->exists($relative) ? $publicDisk->path($relative) : storage_path('app/public/'.$relative);
+            if (file_exists($publicPath)) {
+                $fullPath = $publicPath;
+            }
+        }
         if (! file_exists($fullPath)) {
             abort(404);
         }

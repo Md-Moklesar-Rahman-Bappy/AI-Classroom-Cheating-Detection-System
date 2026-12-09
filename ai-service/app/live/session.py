@@ -9,10 +9,11 @@ import numpy as np
 
 from ..behaviors.config import BehaviorConfig
 from ..behaviors.engine import TemporalEventEngine
+from ..config.settings import settings as svc_settings
 from ..core.logging import get_logger
 from ..detection.base import ObjectDetector
 from ..inputs.camera_config import CameraSourceConfig, HealthState, SourceState
-from ..orientation.geometric import GeometricOrientationEstimator
+from ..orientation.factory import build_orientation_estimator
 from ..rendering.renderer import BoundingBoxRenderer
 from ..tracking.centroid_tracker import SimpleCentroidTracker
 
@@ -110,9 +111,26 @@ def _bounded_delay(attempt: int, base_ms: int, max_ms: int) -> float:
 
 
 def _run_live(session: LiveSession, detector: ObjectDetector):
-    tracker = SimpleCentroidTracker(max_distance=80, max_missing=10)
-    orientation = GeometricOrientationEstimator()
-    behavior_config = BehaviorConfig()
+    tracker = SimpleCentroidTracker(
+        max_distance=svc_settings.tracking_max_distance,
+        max_missing=svc_settings.tracking_max_missing,
+    )
+    orientation = build_orientation_estimator(
+        method_version=svc_settings.orientation_method_version,
+        face_model_path=svc_settings.mediapipe_face_model_path or None,
+        left_threshold=svc_settings.orientation_left_threshold,
+        right_threshold=svc_settings.orientation_right_threshold,
+        backward_aspect=svc_settings.orientation_backward_aspect,
+        backward_max_bbox_height=svc_settings.orientation_backward_max_bbox_height,
+    )
+    behavior_config = BehaviorConfig(
+        cooldown_seconds=svc_settings.behavior_cooldown_seconds,
+        leaving_absence_seconds=svc_settings.leaving_absence_seconds,
+        tracking_lost_seconds=svc_settings.tracking_lost_seconds,
+        tracking_lost_cooldown_seconds=svc_settings.tracking_lost_cooldown_seconds,
+        buffer_max_gap_seconds=svc_settings.buffer_max_gap_seconds,
+        min_support_duration_seconds=svc_settings.behavior_min_support_duration_seconds,
+    )
     engine = TemporalEventEngine(behavior_config)
     renderer = BoundingBoxRenderer()
     reconnect_attempt = 0
@@ -169,19 +187,32 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         engine.reset_orientation_track(deleted_tid)
                     engine.cleanup_expired(packet.frame_index)
                     observations = []
-                    for tr in tracks:
-                        obs = orientation.estimate(tr, packet.timestamp_seconds)
+                    if hasattr(orientation, "estimate_for_tracks"):
+                        observations = orientation.estimate_for_tracks(
+                            packet.frame, tracks, packet.timestamp_seconds
+                        )
+                    else:
+                        if hasattr(orientation, "set_frame"):
+                            orientation.set_frame(packet.frame)
+                        for tr in tracks:
+                            observations.append(orientation.estimate(tr, packet.timestamp_seconds))
+                    _live_by_id = {tr.track_id: tr for tr in tracks}
+                    for obs in observations:
+                        tr = _live_by_id.get(obs.track_id)
+                        if tr is None:
+                            continue
                         try:
                             tb = tr.bbox.bbox
-                            obs.supporting_geometry["bbox"] = {
-                                "x_min": float(tb.x_min),
-                                "y_min": float(tb.y_min),
-                                "x_max": float(tb.x_max),
-                                "y_max": float(tb.y_max),
-                            }
+                            if isinstance(obs.supporting_geometry, dict):
+                                obs.supporting_geometry["bbox"] = {
+                                    "x_min": float(tb.x_min),
+                                    "y_min": float(tb.y_min),
+                                    "x_max": float(tb.x_max),
+                                    "y_max": float(tb.y_max),
+                                }
+                                obs.supporting_geometry["frame_number"] = packet.frame_index
                         except Exception:
                             pass
-                        observations.append(obs)
                     for obs in observations:
                         engine.mark_seen(
                             obs.track_id,
@@ -215,7 +246,12 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
 
                     active_events = [e for e in session.events if e.end_frame == packet.frame_index]
                     annotated = renderer.render(
-                        packet.frame, dets, tracks, observations, active_events
+                        packet.frame,
+                        dets,
+                        tracks,
+                        observations,
+                        active_events,
+                        track_statuses=engine.get_track_statuses({tr.track_id for tr in tracks}),
                     )
 
                     small = cv2.resize(annotated, (320, 180))

@@ -61,6 +61,7 @@ class MobilePhoneEventRule:
         min_area: int = 1200,
         aspect_min: float = 0.35,
         aspect_max: float = 2.20,
+        cooldown_seconds: float | None = None,
     ):
         if cooldown_frames < 0:
             raise ValueError("cooldown_frames must be >=0")
@@ -71,7 +72,9 @@ class MobilePhoneEventRule:
         self.min_area = min_area
         self.aspect_min = aspect_min
         self.aspect_max = aspect_max
+        self.cooldown_seconds = cooldown_seconds
         self._last_event_frame: int | None = None
+        self._last_event_time: float | None = None
         self._seen_count: int = 0
         self._filtered_count: int = 0
 
@@ -94,11 +97,21 @@ class MobilePhoneEventRule:
         return True
 
     def should_emit(
-        self, frame_index: int, detections: list[DetectionResult]
+        self,
+        frame_index: int,
+        detections: list[DetectionResult],
+        timestamp: float | None = None,
     ) -> list[DetectionResult]:
         phones = [d for d in detections if d.class_id == 67 and self._passes_filters(d)]
         if not phones:
             return []
+        if self.cooldown_seconds is not None and timestamp is not None:
+            if (
+                self._last_event_time is not None
+                and (timestamp - self._last_event_time) < self.cooldown_seconds
+            ):
+                return []
+            return phones
         if (
             self._last_event_frame is not None
             and (frame_index - self._last_event_frame) < self.cooldown
@@ -106,8 +119,10 @@ class MobilePhoneEventRule:
             return []
         return phones
 
-    def record_emission(self, frame_index: int) -> None:
+    def record_emission(self, frame_index: int, timestamp: float | None = None) -> None:
         self._last_event_frame = frame_index
+        if timestamp is not None:
+            self._last_event_time = timestamp
         self._seen_count += 1
 
     def suppression_stats(self) -> dict:
@@ -129,22 +144,39 @@ class MultiplePersonsRule:
     multi-person presence does not repeat D3 events.
     """
 
-    def __init__(self, threshold: int = 2, iou_threshold: float = 0.3, cooldown_frames: int = 90):
+    def __init__(
+        self,
+        threshold: int = 2,
+        iou_threshold: float = 0.3,
+        cooldown_frames: int = 90,
+        cooldown_seconds: float | None = None,
+    ):
         self.threshold = threshold
         self.iou_threshold = iou_threshold
         self.cooldown = cooldown_frames
+        self.cooldown_seconds = cooldown_seconds
         self._last_event_frame: int | None = None
+        self._last_event_time: float | None = None
         self._episode_active = False
         self._last_count = 0
 
-    def _in_cooldown(self, frame_index: int) -> bool:
+    def _in_cooldown(self, frame_index: int, timestamp: float | None = None) -> bool:
+        if self.cooldown_seconds is not None and timestamp is not None:
+            return (
+                self._last_event_time is not None
+                and (timestamp - self._last_event_time) < self.cooldown_seconds
+            )
         return (
             self._last_event_frame is not None
             and (frame_index - self._last_event_frame) < self.cooldown
         )
 
     def should_emit(
-        self, frame_index: int, detections: list[DetectionResult], tracks: list | None = None
+        self,
+        frame_index: int,
+        detections: list[DetectionResult],
+        tracks: list | None = None,
+        timestamp: float | None = None,
     ) -> bool:
         persons = [d for d in detections if d.class_id == 0]
         count = len(persons)
@@ -155,14 +187,16 @@ class MultiplePersonsRule:
         if not self._episode_active:
             self._episode_active = True
             self._last_count = count
-            return not self._in_cooldown(frame_index)
-        if count != self._last_count and not self._in_cooldown(frame_index):
+            return not self._in_cooldown(frame_index, timestamp)
+        if count != self._last_count and not self._in_cooldown(frame_index, timestamp):
             self._last_count = count
             return True
         return False
 
-    def record_emission(self, frame_index: int) -> None:
+    def record_emission(self, frame_index: int, timestamp: float | None = None) -> None:
         self._last_event_frame = frame_index
+        if timestamp is not None:
+            self._last_event_time = timestamp
 
 
 def create_events_for_detections(
@@ -177,8 +211,13 @@ def create_events_for_detections(
         if d.class_id != 67:
             continue
         track_id, track_bbox = None, None
+        generation = 1
         if tracks is not None:
             track_id, track_bbox = associate_phone_to_nearest_track(d, tracks)
+            for _tr in tracks:
+                if getattr(_tr, "track_id", None) == track_id:
+                    generation = int(getattr(_tr, "generation", 1) or 1)
+                    break
         events.append(
             DetectionEvent.create_mobile_phone(
                 job_id=job_id,
@@ -190,6 +229,7 @@ def create_events_for_detections(
                 bbox=_bbox_dict(d.bbox),
                 track_id=track_id,
                 associated_track_bbox=track_bbox,
+                track_generation=generation,
             )
         )
     return events

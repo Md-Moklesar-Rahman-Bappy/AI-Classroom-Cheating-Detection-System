@@ -40,10 +40,15 @@ class EventGroupingService
             ->get();
 
         $groups = [];
+        $lastIndexByKey = [];
         foreach ($events as $event) {
             $trackRole = $event->event_type === 'D3' ? 0 : (int) $event->temporary_track_id;
             $time = $this->eventTime($event);
-            $lastIndex = count($groups) - 1;
+            $groupKey = $event->event_type.'|'.$trackRole;
+            // Consider the most recent group for this (type, track) rather
+            // than only the immediately preceding group, so interleaved
+            // A-B-A sequences do not split one episode into two incidents.
+            $lastIndex = $lastIndexByKey[$groupKey] ?? -1;
             $sameEpisode = $lastIndex >= 0
                 && $groups[$lastIndex]['event_type'] === $event->event_type
                 && $groups[$lastIndex]['track_role'] === $trackRole
@@ -59,6 +64,7 @@ class EventGroupingService
                 ];
                 $lastIndex = count($groups) - 1;
             }
+            $lastIndexByKey[$groupKey] = $lastIndex;
             $groups[$lastIndex]['events'][] = $event;
             if ($time !== null) {
                 $groups[$lastIndex]['last_time'] = $time;

@@ -7,12 +7,12 @@ from ..schemas.models import DetectionResult
 from .boxes import (
     ACCUMULATING_COLOR,
     INCIDENT_COLOR,
-    ORIENTATION_COLOR,
     PERSON_COLOR,
     PHONE_COLOR,
     TRACKING_LOST_COLOR,
     UNCERTAIN_COLOR,
     draw_dashed_rectangle,
+    draw_head_roi,
     draw_label_chip,
 )
 
@@ -69,6 +69,7 @@ class BoundingBoxRenderer:
         behavior_events: list[BehaviorEvent] | None = None,
         evidence_mode: bool = False,
         evidence_event=None,
+        track_statuses: dict | None = None,
     ) -> np.ndarray:
         if evidence_mode and evidence_event is not None:
             from ..evidence.annotator import EvidenceAnnotator
@@ -137,6 +138,9 @@ class BoundingBoxRenderer:
                 if x2 <= x1 or y2 <= y1:
                     continue
 
+                status = (track_statuses or {}).get(tid) or {}
+                sup_by_state = status.get("supporting_by_state") or {}
+                quality = getattr(obs, "measurement_quality", None) if obs else None
                 if ev is not None and getattr(ev, "event_code", "") == "S3":
                     draw_dashed_rectangle(out, x1, y1, x2, y2, TRACKING_LOST_COLOR, 2)
                     color = TRACKING_LOST_COLOR
@@ -145,24 +149,37 @@ class BoundingBoxRenderer:
                     code = getattr(ev, "event_code", "B1")
                     color = EVIDENCE_COLORS.get(code, INCIDENT_COLOR)
                     cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-                    label = f"ID:{tid} {code} {getattr(ev, 'event_label', '')}".strip()
+                    sup = getattr(ev, "supporting_observations", None)
+                    if sup is None:
+                        sup = sup_by_state.get(getattr(ev, "trigger_orientation_state", ""), "")
+                    label = f"ID:{tid} {code} {getattr(ev, 'event_label', '')} sup:{sup}".strip()
                 elif obs and obs.orientation_state in ("uncertain", "unavailable"):
+                    # Insufficient evidence: gray, quality shown, never
+                    # rendered as accumulating/confirmed behaviour.
                     color = UNCERTAIN_COLOR
                     cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-                    label = f"ID:{tid} {obs.orientation_state}"
+                    label = f"ID:{tid} {obs.orientation_state} q:{quality}"
                 elif obs and obs.orientation_state in ("left", "right", "backward"):
                     color = ACCUMULATING_COLOR
                     cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-                    label = f"ID:{tid} {obs.orientation_state}"
+                    sup = sup_by_state.get(obs.orientation_state, 0)
+                    label = f"ID:{tid} {obs.orientation_state} q:{quality} sup:{sup}"
                 else:
                     color = PERSON_COLOR
                     cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
                     state = obs.orientation_state if obs else "forward"
-                    label = f"ID:{tid} {state}"
+                    label = f"ID:{tid} {state} q:{quality}" if quality else f"ID:{tid} {state}"
 
-                if obs is not None and obs.orientation_state not in ("uncertain", "unavailable"):
-                    head_h = max(4, int((y2 - y1) * 0.25))
-                    cv2.line(out, (x1, y1 + head_h), (x2, y1 + head_h), ORIENTATION_COLOR, 2)
+                if obs is not None:
+                    head_bbox = getattr(obs, "head_bbox", None)
+                    head_source = getattr(obs, "head_roi_source", None)
+                    if not head_bbox and isinstance(obs.supporting_geometry, dict):
+                        head_bbox = obs.supporting_geometry.get(
+                            "head_bbox"
+                        ) or obs.supporting_geometry.get("face_bbox")
+                        head_source = head_source or obs.supporting_geometry.get("head_roi_source")
+                    if head_bbox:
+                        draw_head_roi(out, head_bbox, head_source, 2)
 
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
                 rect = draw_label_chip(

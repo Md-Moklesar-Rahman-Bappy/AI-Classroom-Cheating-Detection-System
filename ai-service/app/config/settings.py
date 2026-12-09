@@ -39,7 +39,13 @@ class Settings(BaseSettings):
     orientation_left_threshold: float = -0.15
     orientation_right_threshold: float = 0.15
     orientation_backward_aspect: float = 1.8
-    orientation_method_version: str = "geometric-v1"
+    # Default is now hybrid-v1: MediaPipe Face Landmarker head pose when its
+    # model file is provisioned (env MEDIAPIPE_FACE_MODEL_PATH or
+    # models/face_landmarker.task), else Haar head ROI, else an explicitly
+    # estimated (unvalidated) ROI with uncertain state. geometric-v1 measured
+    # whole-person centroid drift, not head orientation.
+    orientation_method_version: str = "hybrid-v1"
+    mediapipe_face_model_path: str = ""
 
     behavior_window_size: int = 15
     behavior_min_supporting: int = 8
@@ -68,6 +74,20 @@ class Settings(BaseSettings):
     seat_region_y_min: float | None = None
     seat_region_x_max: float | None = None
     seat_region_y_max: float | None = None
+
+    # Real-time equivalents of the frame thresholds, derived at a 30 fps
+    # source reference (45 source frames = 1.5s). Production wiring passes
+    # these to the temporal rules so durations are FPS/skip invariant.
+    behavior_cooldown_seconds: float = 1.5
+    leaving_absence_seconds: float = 1.5
+    tracking_lost_seconds: float = 0.5
+    tracking_lost_cooldown_seconds: float = 1.0
+    buffer_max_gap_seconds: float = 4.0
+    multiple_persons_cooldown_seconds: float = 3.0
+    event_cooldown_seconds: float = 1.0
+    # Reliable supporting observations for B1/B2/B3 must span at least this
+    # real-time duration (timestamps, not frame counts).
+    behavior_min_support_duration_seconds: float = 0.8
 
     def seat_region(self) -> dict | None:
         vals = (
