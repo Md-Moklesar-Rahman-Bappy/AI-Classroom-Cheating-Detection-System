@@ -8,6 +8,7 @@ use App\Http\Controllers\DetectionEventController;
 use App\Http\Controllers\EvidenceController;
 use App\Http\Controllers\ExamRoomController;
 use App\Http\Controllers\ExamSessionController;
+use App\Http\Controllers\HelpController;
 use App\Http\Controllers\IncidentController;
 use App\Http\Controllers\LiveController;
 use App\Http\Controllers\ModelVersionController;
@@ -51,8 +52,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('analysis-jobs/{analysisJob}/sync', [AnalysisJobController::class, 'sync'])->name('analysis-jobs.sync');
     Route::post('analysis-jobs/{analysisJob}/cancel', [AnalysisJobController::class, 'cancel'])->name('analysis-jobs.cancel');
     Route::post('analysis-jobs/{analysisJob}/retry', [AnalysisJobController::class, 'retry'])->name('analysis-jobs.retry');
-    Route::get('analysis-jobs/{analysisJob}/report', [ReportController::class, 'show'])->name('reports.show');
-    Route::get('analysis-jobs/{analysisJob}/report/download', [ReportController::class, 'download'])->name('reports.download');
+    Route::get('reports', [ReportController::class, 'index'])->name('reports.index')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
+    Route::get('analysis-jobs/{analysisJob}/report', [ReportController::class, 'show'])->name('reports.show')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
+    Route::get('analysis-jobs/{analysisJob}/report/download', [ReportController::class, 'download'])->name('reports.download')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::resource('detection-events', DetectionEventController::class)->only(['index', 'show']);
     Route::get('incidents', [IncidentController::class, 'index'])->name('incidents.index');
     Route::get('incidents/{incident}', [IncidentController::class, 'show'])->name('incidents.show');
@@ -92,9 +94,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('settings', function () {
         return view('settings.index');
     })->name('settings.index');
-    Route::get('help', function () {
-        return view('help.index');
-    })->name('help.index');
+    Route::get('help', [HelpController::class, 'index'])->name('help.index');
+    Route::get('help/documentation', [HelpController::class, 'documentationIndex'])->name('help.documentation.index');
+    Route::get('help/documentation/{slug}', [HelpController::class, 'documentationShow'])->name('help.documentation.show')->where('slug', '[a-z0-9\-]+');
     Route::get('metrics', function () {
         $metrics = ProcessingMetric::with(['analysisJob.session', 'analysisJob.videoAsset'])->paginate(10)->withQueryString();
 
