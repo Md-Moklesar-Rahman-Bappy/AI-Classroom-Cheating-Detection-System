@@ -7,6 +7,17 @@
         <a href="{{ route('video-assets.index') }}" class="btn btn-sm btn-outline-secondary">Back to Assets</a>
     </div>
     <p class="text-muted mb-0" style="font-size:13px;">Video: {{ $videoAsset->original_filename }} · Fixture overlay loaded @if($hasOverlay) <span class="badge bg-success">Active</span> @else <span class="badge bg-secondary">Unavailable</span> @endif</p>
+    @if(($jobs ?? collect())->isNotEmpty())
+    <form method="GET" class="mt-2 d-flex gap-2 align-items-center">
+        <label style="font-size:12px;">Analysis job (events are never mixed across jobs):</label>
+        <select name="job_id" class="form-select form-select-sm" style="width:auto;" onchange="this.form.submit()">
+            @foreach($jobs as $j)<option value="{{ $j->id }}" @selected($selectedJob && $selectedJob->id === $j->id)>Job {{ $j->id }} — {{ $j->status }}@if($j->status==='completed') (latest completed default)@endif</option>@endforeach
+        </select>
+    </form>
+    @if($selectedJob && \Illuminate\Support\Facades\Route::has('incidents.index'))
+    <p class="mt-1 mb-0" style="font-size:12px;">Timeline above shows raw events for the selected job. <a href="{{ route('incidents.index', ['job_id' => $selectedJob->id]) }}">Review grouped incidents for this job</a> (pending high/medium by default).</p>
+    @endif
+    @endif
 </div>
 
 <div class="card p-3">

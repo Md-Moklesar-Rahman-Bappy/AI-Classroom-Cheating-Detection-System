@@ -1,18 +1,20 @@
 import cv2
 import numpy as np
 
+from ..rendering.boxes import PERSON_COLOR, draw_dashed_rectangle, draw_label_chip
+
 COLOR_POLICY = {
-    "D1": (0, 200, 0),
-    "D2": (255, 0, 0),
+    "D1": PERSON_COLOR,
+    "D2": (255, 0, 255),
     "D3": (0, 255, 255),
-    "B1": (0, 165, 255),
-    "B2": (0, 165, 255),
-    "B3": (0, 165, 255),
+    "B1": (0, 0, 255),
+    "B2": (0, 0, 255),
+    "B3": (0, 0, 255),
     "B4": (0, 0, 255),
-    "B5": (0, 165, 255),
-    "S1": (0, 200, 0),
+    "B5": (0, 0, 255),
+    "S1": PERSON_COLOR,
     "S2": (180, 180, 180),
-    "S3": (128, 128, 128),
+    "S3": (160, 160, 160),
 }
 
 LABEL_MAP = {
@@ -36,7 +38,9 @@ def _bbox_from_dict(bbox: dict) -> tuple[int, int, int, int]:
     return int(bbox["x_min"]), int(bbox["y_min"]), int(bbox["x_max"]), int(bbox["y_max"])
 
 
-def _validate_bbox(bbox: dict | None, frame_w: int = 640, frame_h: int = 360) -> dict | None:
+def _validate_bbox(
+    bbox: dict | None, frame_w: int = 640, frame_h: int = 360, max_area_fraction: float = 0.85
+) -> dict | None:
     if not isinstance(bbox, dict):
         return None
     try:
@@ -55,6 +59,8 @@ def _validate_bbox(bbox: dict | None, frame_w: int = 640, frame_h: int = 360) ->
     if w < 10 or h < 10:
         return None
     if w * h < 500:
+        return None
+    if max_area_fraction is not None and (w * h) > max_area_fraction * frame_w * frame_h:
         return None
     if x_min > frame_w or y_min > frame_h:
         return None
@@ -208,9 +214,10 @@ class EvidenceAnnotator:
             x1, y1, x2, y2 = _bbox_from_dict(bbox)
             x1, y1 = max(0, x1), max(0, y1)
             x2, y2 = min(w - 1, x2), min(h - 1, y2)
-            cv2.rectangle(out, (x1, y1), (x2, y2), color, 3)
-            cv2.rectangle(out, (x1 - 1, y1 - 1), (x2 + 1, y2 + 1), (255, 255, 255), 1)
-            label1 = "Last Known Position"
+            # Last-known position is historical, never a solid/current box:
+            # always gray dashed, regardless of incident severity.
+            draw_dashed_rectangle(out, x1, y1, x2, y2, (160, 160, 160), 3)
+            label1 = "Last Known Position - not currently detected"
             label2 = full_label
             label3 = f"Track #{track_id}" if track_id is not None else "Subject"
             label4 = f"Frame {frame_number}  t={float(timestamp):.1f}s"
@@ -226,6 +233,8 @@ class EvidenceAnnotator:
             ly = y1 - box_h - 6
             if ly < 0:
                 ly = y2 + 6
+            if ly + box_h > h:
+                ly = max(0, h - box_h - 2)
             lx = x1
             if lx + box_w > w:
                 lx = max(0, w - box_w - 2)
@@ -259,9 +268,23 @@ class EvidenceAnnotator:
                     x2, y2 = min(w - 1, x2), min(h - 1, y2)
                     if x2 > x1 and y2 > y1:
                         cv2.rectangle(out, (x1, y1), (x2, y2), OTHER_STUDENT_COLOR, 1)
-                        cv2.rectangle(out, (x1, y1), (x2, y2), (80, 80, 80), 1)
                 except Exception:
                     pass
+        if code == "D3":
+            person_boxes = getattr(event, "person_bboxes", None) or ([bbox] if bbox else [])
+            valid_boxes = []
+            for pb in person_boxes:
+                vb = _validate_bbox(pb, w, h)
+                if vb is not None:
+                    valid_boxes.append(vb)
+            for vb in valid_boxes:
+                px1, py1, px2, py2 = _bbox_from_dict(vb)
+                cv2.rectangle(out, (px1, py1), (px2, py2), PERSON_COLOR, 2)
+            count = getattr(event, "person_count", None) or len(valid_boxes)
+            draw_label_chip(
+                out, 8, 8, f"Scene: {count} persons (informational)", COLOR_POLICY["D3"], 0.5
+            )
+            return out
         if bbox is not None:
             try:
                 x1, y1, x2, y2 = _bbox_from_dict(bbox)
@@ -272,10 +295,6 @@ class EvidenceAnnotator:
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 3)
             cv2.rectangle(out, (x1 - 1, y1 - 1), (x2 + 1, y2 + 1), (255, 255, 255), 1)
             label1 = f"Track #{track_id}" if track_id is not None else "Subject"
-            if code == "D3":
-                label1 = (
-                    f"Track #{track_id} + others" if track_id is not None else "Multiple Persons"
-                )
             label2 = full_label
             label3 = f"Frame {frame_number}  t={float(timestamp):.1f}s"
             labels = [label1, label2, label3]
@@ -290,6 +309,8 @@ class EvidenceAnnotator:
             ly = y1 - box_h - 6
             if ly < 0:
                 ly = y2 + 6
+            if ly + box_h > h:
+                ly = max(0, h - box_h - 2)
             lx = x1
             if lx + box_w > w:
                 lx = max(0, w - box_w - 2)

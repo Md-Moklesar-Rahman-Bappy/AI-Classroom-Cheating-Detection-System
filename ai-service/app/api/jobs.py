@@ -245,6 +245,10 @@ def get_events(job_id: str, service=Depends(get_service)):
             "associated_track_bbox": getattr(e, "associated_track_bbox", None),
             "phone_bbox": getattr(e, "phone_bbox", None),
             "requires_review": e.requires_review,
+            "person_count": getattr(e, "person_count", 1),
+            "person_bboxes": getattr(e, "person_bboxes", None),
+            "seat_validation": getattr(e, "seat_validation", None),
+            "experimental": getattr(e, "experimental", False),
         }
         for e in phone_events
     ]
@@ -275,6 +279,12 @@ def get_events(job_id: str, service=Depends(get_service)):
                 "method_version": b.method_version,
                 "explanation": b.explanation,
                 "requires_review": b.requires_review,
+                "supporting_observations": getattr(b, "supporting_observations", None),
+                "missing_observations": getattr(b, "missing_observations", None),
+                "seat_validation": getattr(b, "seat_validation", None),
+                "experimental": getattr(b, "experimental", False),
+                "person_count": getattr(b, "person_count", 1),
+                "person_bboxes": getattr(b, "person_bboxes", None),
                 "two_frame_evidence": {
                     "trigger_frame_number": getattr(two_frame, "trigger_frame_number", None)
                     if two_frame

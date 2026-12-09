@@ -10,6 +10,7 @@ use App\Models\ProcessingMetric;
 use App\Models\VideoAsset;
 use App\Services\AiServiceClient;
 use App\Services\AiServiceException;
+use App\Services\Incidents\EventGroupingService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -297,6 +298,13 @@ class ProcessAnalysisJob implements ShouldQueue
                     'dropped_frames' => $metrics['skipped_frame_count'] ?? 0,
                     'job_duration_seconds' => $metrics['processing_duration_seconds'] ?? null,
                 ]);
+            }
+            // Group raw events into reviewable incidents (additive only;
+            // raw events and human decisions are preserved).
+            try {
+                (new EventGroupingService)->groupJob($job);
+            } catch (\Throwable $e) {
+                Log::warning('Incident grouping failed after sync', ['job_id' => $job->id, 'error' => $e->getMessage()]);
             }
             $eventsCount = count($eventsData['data'] ?? $eventsData['events'] ?? []);
             $evidenceCount = count($evidenceData['data'] ?? []);

@@ -1,36 +1,68 @@
 <?php
+
 namespace App\Http\Controllers;
 
 use App\Helpers\AuditHelper;
-use App\Models\VideoAsset;
 use App\Models\DetectionEvent;
-use App\Policies\VideoAssetPolicy;
+use App\Models\VideoAsset;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Response;
+use Illuminate\Support\Facades\Schema;
 
 class PlaybackController extends Controller
 {
-
-    public function show(VideoAsset $videoAsset)
+    public function show(VideoAsset $videoAsset, Request $request)
     {
         $this->authorize('view', $videoAsset);
-        AuditHelper::log('playback.view', 'video_asset', (string)$videoAsset->id, 'success');
-        $events = DetectionEvent::where('video_asset_id', $videoAsset->id)
-            ->orderBy('started_at_seconds')
-            ->get(['id', 'event_type', 'temporary_track_id', 'started_at_seconds', 'review_status']);
+        AuditHelper::log('playback.view', 'video_asset', (string) $videoAsset->id, 'success');
+
+        // detection_events has no video_asset_id column: events are reached
+        // via VideoAsset -> AnalysisJob -> DetectionEvent (analysis_job_id).
+        // Events from different jobs of the same video are never mixed; the
+        // default is the latest completed job, and a job_id belonging to a
+        // different video is ignored (falls back to this video's default).
+        $jobs = $videoAsset->analysisJobs()
+            ->orderByDesc('completed_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $selectedJob = null;
+        if ($request->filled('job_id')) {
+            $selectedJob = $jobs->firstWhere('id', (int) $request->job_id);
+        }
+        $selectedJob ??= $jobs->firstWhere('status', 'completed') ?? $jobs->first();
+
+        // Incident columns (review_priority/evidence_quality) only exist
+        // after the incident-grouping migration; select them when present
+        // so playback also works on databases that have not migrated yet.
+        $columns = ['id', 'event_type', 'temporary_track_id', 'started_at_seconds', 'ended_at_seconds', 'review_status'];
+        if (Schema::hasColumn('detection_events', 'review_priority')) {
+            $columns[] = 'review_priority';
+        }
+        if (Schema::hasColumn('detection_events', 'evidence_quality')) {
+            $columns[] = 'evidence_quality';
+        }
+
+        $events = $selectedJob
+            ? DetectionEvent::where('analysis_job_id', $selectedJob->id)
+                ->orderBy('started_at_seconds')
+                ->get($columns)
+            : collect();
+
         $fixturePath = storage_path("app/playback/{$videoAsset->id}/tracks.json");
         $hasOverlay = file_exists($fixturePath);
-        return view('playback.show', compact('videoAsset', 'events', 'hasOverlay'));
+
+        return view('playback.show', compact('videoAsset', 'events', 'hasOverlay', 'jobs', 'selectedJob'));
     }
 
     public function tracks(VideoAsset $videoAsset)
     {
         $this->authorize('view', $videoAsset);
         $fixturePath = storage_path("app/playback/{$videoAsset->id}/tracks.json");
-        if (!file_exists($fixturePath)) {
+        if (! file_exists($fixturePath)) {
             return response()->json(['error' => 'Overlay data unavailable for this asset.'], 404);
         }
         $content = file_get_contents($fixturePath);
+
         return response($content, 200)
             ->header('Content-Type', 'application/json')
             ->header('Cache-Control', 'public, max-age=60')
@@ -40,8 +72,10 @@ class PlaybackController extends Controller
     public function stream(VideoAsset $videoAsset, Request $request)
     {
         $this->authorize('view', $videoAsset);
-        $fullPath = storage_path('app/' . $videoAsset->stored_path);
-        if (!file_exists($fullPath)) abort(404);
+        $fullPath = storage_path('app/'.$videoAsset->stored_path);
+        if (! file_exists($fullPath)) {
+            abort(404);
+        }
         $fileSize = filesize($fullPath);
         $range = $request->header('Range');
         $mime = 'video/mp4';
@@ -52,11 +86,11 @@ class PlaybackController extends Controller
             $rangesParsed = [];
             foreach ($rangesRaw as $rangeStr) {
                 $parts = explode('-', $rangeStr);
-                $start = (int)trim($parts[0]);
-                $end = isset($parts[1]) && $parts[1] !== '' ? (int)trim($parts[1]) : $fileSize - 1;
+                $start = (int) trim($parts[0]);
+                $end = isset($parts[1]) && $parts[1] !== '' ? (int) trim($parts[1]) : $fileSize - 1;
                 $rangesParsed[$start] = ['start' => $start, 'end' => $end];
             }
-            $start = (int)array_keys($rangesParsed)[0];
+            $start = (int) array_keys($rangesParsed)[0];
             $end = $rangesParsed[$start]['end'];
             $start = max(0, $start);
             $end = min($fileSize - 1, $end);
@@ -65,6 +99,7 @@ class PlaybackController extends Controller
             fseek($f, $start);
             $data = fread($f, $length);
             fclose($f);
+
             return response($data, 206)
                 ->header('Content-Type', $mime)
                 ->header('Accept-Ranges', 'bytes')
@@ -72,6 +107,7 @@ class PlaybackController extends Controller
                 ->header('Content-Length', $length)
                 ->header('Cache-Control', 'public, max-age=300');
         }
+
         return response()->file($fullPath, [
             'Content-Type' => $mime,
             'Accept-Ranges' => 'bytes',

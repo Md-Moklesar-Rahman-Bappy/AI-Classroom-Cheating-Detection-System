@@ -26,12 +26,16 @@ def blank(h=360, w=640):
 
 
 def test_color_policy():
+    # Corrective policy (2026): persons green, phones magenta, behavior
+    # incidents red, D3 scene-context yellow, S3 diagnostic gray.
     assert COLOR_POLICY["D1"] == (0, 200, 0)
-    assert COLOR_POLICY["D2"] == (255, 0, 0)
-    assert COLOR_POLICY["B1"] == (0, 165, 255)
-    assert COLOR_POLICY["B2"] == (0, 165, 255)
-    assert COLOR_POLICY["B3"] == (0, 165, 255)
+    assert COLOR_POLICY["D2"] == (255, 0, 255)
+    assert COLOR_POLICY["B1"] == (0, 0, 255)
+    assert COLOR_POLICY["B2"] == (0, 0, 255)
+    assert COLOR_POLICY["B3"] == (0, 0, 255)
     assert COLOR_POLICY["B4"] == (0, 0, 255)
+    assert COLOR_POLICY["D3"] == (0, 255, 255)
+    assert COLOR_POLICY["S3"] == (160, 160, 160)
 
 
 def test_single_student_highlight():
@@ -144,6 +148,9 @@ def test_phone_evidence_annotation():
 
 
 def test_b4_uses_last_known_position():
+    # Corrected semantics: missing-track duration alone must NOT emit B4.
+    # Without seat-ROI occupancy+departure evidence only diagnostic logic runs;
+    # the pre-existing S3 threshold (15) is not reached in 5 frames either.
     cfg = BehaviorConfig(leaving_absence_frames=5, cooldown_frames=10)
     engine = TemporalEventEngine(cfg)
     engine.mark_seen(
@@ -151,15 +158,35 @@ def test_b4_uses_last_known_position():
     )
     for f in range(1, 6):
         evs = engine.mark_missing_tracks([3], f, "job1", timestamp=float(f) * 0.1)
-        if f < 5:
-            assert evs == []
-        else:
-            assert len(evs) == 1
-            assert evs[0].event_code == "B4"
-            assert evs[0].event_label == "Possible Seat Departure"
-            assert evs[0].bbox == {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}
-            assert "cheat" not in evs[0].explanation.lower()
-            assert "leav" not in evs[0].event_label.lower() or "Possible" in evs[0].event_label
+        assert all(e.event_code != "B4" for e in evs)
+    # With a configured seat ROI, established occupancy and an observed
+    # departure, B4 fires once and keeps the last-known bbox + "Possible".
+    seat = {"x_min": 90, "y_min": 90, "x_max": 190, "y_max": 210}
+    cfg2 = BehaviorConfig(
+        leaving_absence_frames=5,
+        cooldown_frames=10,
+        tracking_lost_frames=3,
+        tracking_lost_cooldown=10,
+        seat_region=seat,
+        seat_occupancy_min_observations=3,
+        seat_departure_min_outside_observations=1,
+    )
+    engine2 = TemporalEventEngine(cfg2)
+    inside = {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}
+    outside = {"x_min": 400, "y_min": 100, "x_max": 480, "y_max": 200}
+    for f in range(3):
+        engine2.mark_seen(3, f, bbox=inside, timestamp=0.0)
+    engine2.mark_seen(3, 3, bbox=outside, timestamp=0.3)
+    b4s = []
+    for f in range(4, 10):
+        for e in engine2.mark_missing_tracks([3], f, "job1", timestamp=float(f) * 0.1):
+            if e.event_code == "B4":
+                b4s.append(e)
+    assert len(b4s) == 1
+    assert b4s[0].event_label == "Possible Seat Departure"
+    assert b4s[0].bbox == outside
+    assert b4s[0].experimental is True
+    assert "cheat" not in b4s[0].explanation.lower()
 
 
 def test_behavior_event_stores_bbox_and_metadata():

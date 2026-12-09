@@ -119,28 +119,34 @@ def test_03_s3_uses_same_track_final_valid_bbox():
 
 
 def test_04_b4_uses_same_track_final_valid_bbox():
+    # B4 now requires seat-ROI evidence; seed occupancy + one outside
+    # observation so the (valid, ROI-gated) B4 path is exercised.
     cfg = BehaviorConfig(
         leaving_absence_frames=5,
         cooldown_frames=10,
         tracking_lost_frames=3,
         tracking_lost_cooldown=10,
+        seat_region={"x_min": 90, "y_min": 90, "x_max": 190, "y_max": 210},
+        seat_occupancy_min_observations=1,
+        seat_departure_min_outside_observations=1,
     )
     engine = TemporalEventEngine(cfg)
-    engine.mark_seen(
-        3, 0, bbox={"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}, timestamp=0.0
-    )
+    inside = {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}
+    outside = {"x_min": 400, "y_min": 100, "x_max": 480, "y_max": 200}
+    engine.mark_seen(3, 0, bbox=inside, timestamp=0.0)
+    engine.mark_seen(3, 1, bbox=outside, timestamp=0.1)
     got_s3 = False
     got_b4 = False
-    for f in range(1, 7):
+    for f in range(2, 9):
         evs = engine.mark_missing_tracks([3], f, "j1", timestamp=float(f) * 0.1)
         for e in evs:
             if e.event_code == "S3":
                 assert e.track_id == 3
-                assert e.bbox == {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}
+                assert e.bbox == outside
                 got_s3 = True
             if e.event_code == "B4":
                 assert e.track_id == 3
-                assert e.bbox == {"x_min": 100, "y_min": 100, "x_max": 180, "y_max": 200}
+                assert e.bbox == outside
                 got_b4 = True
     assert got_s3 and got_b4
 

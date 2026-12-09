@@ -122,34 +122,44 @@ class MobilePhoneEventRule:
 
 
 class MultiplePersonsRule:
-    def __init__(self, threshold: int = 2, iou_threshold: float = 0.3, cooldown_frames: int = 30):
+    """Informational scene observation, emitted once per multi-person episode.
+
+    A new observation is emitted only at an episode start (person count rises
+    to the threshold) or when the count changes after the cooldown. Continuous
+    multi-person presence does not repeat D3 events.
+    """
+
+    def __init__(self, threshold: int = 2, iou_threshold: float = 0.3, cooldown_frames: int = 90):
         self.threshold = threshold
         self.iou_threshold = iou_threshold
         self.cooldown = cooldown_frames
         self._last_event_frame: int | None = None
+        self._episode_active = False
+        self._last_count = 0
+
+    def _in_cooldown(self, frame_index: int) -> bool:
+        return (
+            self._last_event_frame is not None
+            and (frame_index - self._last_event_frame) < self.cooldown
+        )
 
     def should_emit(
         self, frame_index: int, detections: list[DetectionResult], tracks: list | None = None
     ) -> bool:
         persons = [d for d in detections if d.class_id == 0]
-        if len(persons) < self.threshold:
+        count = len(persons)
+        if count < self.threshold:
+            self._episode_active = False
+            self._last_count = count
             return False
-        if (
-            self._last_event_frame is not None
-            and (frame_index - self._last_event_frame) < self.cooldown
-        ):
-            return False
-        has_overlap = False
-        for i in range(len(persons)):
-            for j in range(i + 1, len(persons)):
-                a = _bbox_dict(persons[i].bbox)
-                b = _bbox_dict(persons[j].bbox)
-                if _iou(a, b) > self.iou_threshold:
-                    has_overlap = True
-                    break
-        if len(persons) >= self.threshold:
+        if not self._episode_active:
+            self._episode_active = True
+            self._last_count = count
+            return not self._in_cooldown(frame_index)
+        if count != self._last_count and not self._in_cooldown(frame_index):
+            self._last_count = count
             return True
-        return has_overlap
+        return False
 
     def record_emission(self, frame_index: int) -> None:
         self._last_event_frame = frame_index
@@ -210,20 +220,20 @@ def create_d3_events(
         if len(inside) < 2:
             return []
         persons = inside
-    xs = [p.bbox.x_min for p in persons]
-    ys = [p.bbox.y_min for p in persons]
-    xe = [p.bbox.x_max for p in persons]
-    ye = [p.bbox.y_max for p in persons]
-    bbox = {
-        "x_min": float(min(xs)),
-        "y_min": float(min(ys)),
-        "x_max": float(max(xe)),
-        "y_max": float(max(ye)),
-    }
+    person_bboxes = [_bbox_dict(p.bbox) for p in persons]
+    primary = max(persons, key=lambda p: p.confidence)
+    bbox = _bbox_dict(primary.bbox)
     track_ids = [t.track_id for t in (tracks or [])]
     avg_conf = sum(p.confidence for p in persons) / len(persons) if persons else 0.9
     return [
         DetectionEvent.create_multiple_persons(
-            job_id, frame_index, timestamp, bbox, track_ids=track_ids, confidence=avg_conf
+            job_id,
+            frame_index,
+            timestamp,
+            bbox,
+            track_ids=track_ids,
+            confidence=avg_conf,
+            person_bboxes=person_bboxes,
+            person_count=len(persons),
         )
     ]

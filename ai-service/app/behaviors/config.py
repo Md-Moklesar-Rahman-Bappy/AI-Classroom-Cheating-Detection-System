@@ -17,3 +17,8 @@ class BehaviorConfig:
     head_movement_window: int = 15
     tracking_lost_frames: int = 15
     tracking_lost_cooldown: int = 30
+    seat_occupancy_min_observations: int = 10
+    seat_departure_min_outside_observations: int = 1
+    b4_requires_seat_roi: bool = True
+    buffer_max_gap_frames: int = 120
+    multiple_persons_cooldown_frames: int = 90

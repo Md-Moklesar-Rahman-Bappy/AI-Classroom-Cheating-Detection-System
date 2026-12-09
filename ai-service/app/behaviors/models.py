@@ -1,6 +1,5 @@
 from dataclasses import dataclass, field
 
-
 BEHAVIOR_CODE_MAP = {
     "Repeated Looking Left": "B1",
     "Repeated Looking Right": "B2",
@@ -93,3 +92,5 @@ class BehaviorEvent:
     trigger_frame_number: int = 0
     trigger_timestamp: float = 0.0
     absence_processed_frames: int = 0
+    seat_validation: dict | None = None
+    experimental: bool = False

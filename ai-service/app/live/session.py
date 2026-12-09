@@ -161,12 +161,36 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                     latency = (time.time() - t0) * 1000
                     session.metrics.latency_ms = latency
 
-                    tracks = tracker.update(dets)
-                    observations = [
-                        orientation.estimate(tr, packet.timestamp_seconds) for tr in tracks
-                    ]
+                    tracker._current_frame = packet.frame_index
+                    tracker.update(dets)
+                    tracks = tracker.get_active_tracks()
+                    for deleted_tid in tracker.drain_deleted_track_ids():
+                        orientation.forget_track(deleted_tid)
+                        engine.reset_orientation_track(deleted_tid)
+                    engine.cleanup_expired(packet.frame_index)
+                    observations = []
+                    for tr in tracks:
+                        obs = orientation.estimate(tr, packet.timestamp_seconds)
+                        try:
+                            tb = tr.bbox.bbox
+                            obs.supporting_geometry["bbox"] = {
+                                "x_min": float(tb.x_min),
+                                "y_min": float(tb.y_min),
+                                "x_max": float(tb.x_max),
+                                "y_max": float(tb.y_max),
+                            }
+                        except Exception:
+                            pass
+                        observations.append(obs)
                     for obs in observations:
-                        engine.mark_seen(obs.track_id, packet.frame_index)
+                        engine.mark_seen(
+                            obs.track_id,
+                            packet.frame_index,
+                            bbox=obs.supporting_geometry.get("bbox")
+                            if isinstance(obs.supporting_geometry, dict)
+                            else None,
+                            timestamp=packet.timestamp_seconds,
+                        )
                         evs = engine.process_observation(
                             obs, packet.frame_index, session.session_id
                         )
@@ -180,7 +204,10 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                             missing.append(tid)
                     if missing:
                         evs = engine.mark_missing_tracks(
-                            missing, packet.frame_index, session.session_id
+                            missing,
+                            packet.frame_index,
+                            session.session_id,
+                            timestamp=packet.timestamp_seconds,
                         )
                         session.events.extend(evs)
 

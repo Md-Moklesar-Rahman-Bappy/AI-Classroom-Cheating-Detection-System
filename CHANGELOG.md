@@ -1,3 +1,15 @@
+## [0.9.0] - 2026-12-09
+### Fixed / Changed (corrective pipeline pass, see docs/AI_PIPELINE_CORRECTIVE_AUDIT.md)
+- B4 Possible Seat Departure no longer fires from missing-track duration alone: requires configured seat ROI + established occupancy + observed departure; occlusion/camera-move/detector-failure block it; B4 is experimental and priority-capped at medium in Laravel. Track loss alone is diagnostic S3.
+- D3 Multiple Persons: one informational episode event instead of repeated union-box events; individual person boxes (`person_bboxes`/`person_count`), dead IoU logic removed, `requires_review=false`.
+- Tracking: stale (unmatched) tracks no longer feed orientation/temporal rules in recorded or live mode; deleted tracks archived and forgotten by all stateful rules; reassociations recorded in metrics.
+- Temporal buffers reset after long gaps; event start frames use real first-observation frames under frame skipping.
+- Playback fixed: events resolved via VideoAsset -> AnalysisJob -> DetectionEvent (was querying nonexistent `detection_events.video_asset_id`); defaults to latest completed job with a job selector; jobs never mixed.
+- MediaPipe FaceLandmarker evaluated on real footage (~17.5 ms/frame CPU at 640x360, faces in 6.7% of sampled frames) and implemented opt-in as `mediapipe-headpose-v1`; geometric-v1 remains the default. No accuracy claimed without labeled ground truth.
+### Added
+- Laravel incident grouping (`incident_groups` + additive event columns, migration 2026_12_09_000001, no fresh/copy of existing data), `EventGroupingService`/`EvidenceQualityService`/`IncidentPriorityService`/`BestEvidenceSelector`, auto-grouping after sync plus `php artisan incidents:group`, and the Smart Incident Review Queue at `/incidents` (default: pending high+medium; D3 informational and S3 diagnostic stay low). Human decisions and raw events are preserved.
+- Regression tests: Python corrective suite + Laravel IncidentGroupingTest (5 tests). Runtime-validated on an existing local video (13 events, 0 B4, D3 individual boxes visually confirmed).
+
 ## [0.8.1] - 2026-08-30
 ### Fixed
 - Cross-service video transfer: Laravel now streams `video_assets/{stored_filename}` via `Storage::readStream`/`fopen` + multipart `file` (not path), FastAPI `POST /api/v1/jobs/recorded` now accepts `file` + `original_filename`/`mime_type`/`file_size`/`file_checksum`/`model_version`/`config`/`correlation_id`/`dashboard_job_id`, validates MIME/size/checksum/video readability via `VideoCapture`, generates safe `uuid+ext` in `ai_input` temp, returns `remote_job_id`, no path traversal, no trust in original filename, no arbitrary local path, correlation ID logging, temp cleanup, idempotency via `dashboard_job_id`/`correlation_id`, no absolute paths or credentials in responses/logs, stream closed in `finally` (success/failure), job state `pending->queued->processing->completed` with `started_at` on processing, `completed_at` only for completed/failed/cancelled, `remote_job_id` saved immediately, progress not invented

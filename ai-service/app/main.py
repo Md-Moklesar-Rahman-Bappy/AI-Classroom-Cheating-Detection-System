@@ -72,6 +72,12 @@ def startup():
                 head_movement_window=settings.head_movement_window,
                 tracking_lost_frames=settings.tracking_lost_frames,
                 tracking_lost_cooldown=settings.tracking_lost_cooldown,
+                multiple_persons_cooldown_frames=settings.multiple_persons_cooldown_frames,
+                seat_region=settings.seat_region(),
+                seat_occupancy_min_observations=settings.seat_occupancy_min_observations,
+                seat_departure_min_outside_observations=settings.seat_departure_min_outside_observations,
+                b4_requires_seat_roi=settings.b4_requires_seat_roi,
+                buffer_max_gap_frames=settings.buffer_max_gap_frames,
             )
             _service = RecordedAnalysisService(
                 job_repo=job_repo,
@@ -88,6 +94,7 @@ def startup():
                 orientation_left_threshold=settings.orientation_left_threshold,
                 orientation_right_threshold=settings.orientation_right_threshold,
                 orientation_backward_aspect=settings.orientation_backward_aspect,
+                orientation_backward_max_bbox_height=settings.orientation_backward_max_bbox_height,
                 orientation_method_version=settings.orientation_method_version,
                 multiple_persons_threshold=settings.multiple_persons_threshold,
                 multiple_persons_iou_threshold=settings.multiple_persons_iou_threshold,

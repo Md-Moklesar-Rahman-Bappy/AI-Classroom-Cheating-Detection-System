@@ -2,7 +2,6 @@ import time
 import uuid
 from dataclasses import dataclass
 
-
 EVENT_CODE_MAP = {
     0: "D1",
     67: "D2",
@@ -55,6 +54,8 @@ class DetectionEvent:
     requires_review: bool = True
     created_at: float = 0
     event_category: str = "detection"
+    person_count: int = 1
+    person_bboxes: list | None = None
 
     @staticmethod
     def create_mobile_phone(
@@ -127,8 +128,11 @@ class DetectionEvent:
         bbox: dict,
         track_ids: list[int] | None = None,
         confidence: float = 0.9,
+        person_bboxes: list | None = None,
+        person_count: int | None = None,
     ) -> "DetectionEvent":
         primary_tid = track_ids[0] if track_ids else None
+        boxes = [dict(b) for b in person_bboxes] if person_bboxes else [dict(bbox)]
         return DetectionEvent(
             event_id=str(uuid.uuid4()),
             job_id=job_id,
@@ -139,11 +143,13 @@ class DetectionEvent:
             class_id=0,
             class_name="person",
             confidence=confidence,
-            bbox=dict(bbox),
+            bbox=dict(boxes[0]),
             track_id=primary_tid,
-            associated_track_bbox=dict(bbox),
+            associated_track_bbox=dict(boxes[0]),
             phone_bbox=None,
-            requires_review=True,
+            requires_review=False,
             created_at=time.time(),
             event_category="detection",
+            person_count=int(person_count or len(boxes)),
+            person_bboxes=boxes,
         )

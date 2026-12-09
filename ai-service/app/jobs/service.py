@@ -40,6 +40,23 @@ def _safe_filename(original: str) -> str:
     return f"{uuid.uuid4().hex}{suffix}"
 
 
+def _dict_iou(a: dict, b: dict) -> float:
+    try:
+        x1 = max(float(a["x_min"]), float(b["x_min"]))
+        y1 = max(float(a["y_min"]), float(b["y_min"]))
+        x2 = min(float(a["x_max"]), float(b["x_max"]))
+        y2 = min(float(a["y_max"]), float(b["y_max"]))
+        if x2 <= x1 or y2 <= y1:
+            return 0.0
+        inter = (x2 - x1) * (y2 - y1)
+        area_a = (float(a["x_max"]) - float(a["x_min"])) * (float(a["y_max"]) - float(a["y_min"]))
+        area_b = (float(b["x_max"]) - float(b["x_min"])) * (float(b["y_max"]) - float(b["y_min"]))
+        union = area_a + area_b - inter
+        return inter / union if union > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
 def _checksum_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -65,6 +82,7 @@ class RecordedAnalysisService:
         orientation_left_threshold: float = -0.15,
         orientation_right_threshold: float = 0.15,
         orientation_backward_aspect: float = 1.8,
+        orientation_backward_max_bbox_height: float = 140.0,
         orientation_method_version: str = "geometric-v1",
         multiple_persons_threshold: int = 2,
         multiple_persons_iou_threshold: float = 0.3,
@@ -93,6 +111,7 @@ class RecordedAnalysisService:
         self.orientation_left_threshold = orientation_left_threshold
         self.orientation_right_threshold = orientation_right_threshold
         self.orientation_backward_aspect = orientation_backward_aspect
+        self.orientation_backward_max_bbox_height = orientation_backward_max_bbox_height
         self.orientation_method_version = orientation_method_version
         self.behavior_events: dict[str, list] = {}
         self.evidence_records: dict[str, list] = {}
@@ -230,17 +249,25 @@ class RecordedAnalysisService:
         d3_rule = MultiplePersonsRule(
             threshold=self.multiple_persons_threshold,
             iou_threshold=self.multiple_persons_iou_threshold,
-            cooldown_frames=self.event_cooldown_frames,
+            cooldown_frames=getattr(self.behavior_config, "multiple_persons_cooldown_frames", 90),
         )
         tracker = SimpleCentroidTracker(
             max_distance=self.tracking_max_distance, max_missing=self.tracking_max_missing
         )
-        orientation_estimator = GeometricOrientationEstimator(
-            left_threshold=self.orientation_left_threshold,
-            right_threshold=self.orientation_right_threshold,
-            backward_aspect=self.orientation_backward_aspect,
-            method_version=self.orientation_method_version,
-        )
+        if str(self.orientation_method_version).startswith("mediapipe"):
+            from ..orientation.mediapipe_headpose import MediaPipeHeadPoseEstimator
+
+            orientation_estimator = MediaPipeHeadPoseEstimator(
+                method_version=self.orientation_method_version
+            )
+        else:
+            orientation_estimator = GeometricOrientationEstimator(
+                left_threshold=self.orientation_left_threshold,
+                right_threshold=self.orientation_right_threshold,
+                backward_aspect=self.orientation_backward_aspect,
+                backward_max_bbox_height=self.orientation_backward_max_bbox_height,
+                method_version=self.orientation_method_version,
+            )
         temporal_engine = TemporalEventEngine(self.behavior_config)
         writer = None
         t_start = time.time()
@@ -279,6 +306,11 @@ class RecordedAnalysisService:
             all_track_ids: set[int] = set()
             frame_buffer: dict[int, any] = {}
             frame_buffer_limit = 60
+            person_counts: list[int] = []
+            d3_event_count = 0
+            last_detector_failure_frame = -(10**9)
+            prev_gray_small = None
+            camera_moved = False
             for packet in src.frames():
                 if job.cancel_requested:
                     job.transition(JobStatus.cancelling)
@@ -305,8 +337,18 @@ class RecordedAnalysisService:
                     dets = self.detector.detect(frame_proc)
                 except Exception as e:
                     error_count += 1
+                    last_detector_failure_frame = packet.frame_index
                     logger.error(f"detection failed frame {packet.frame_index}: {e}")
                     continue
+                try:
+                    gray_small = cv2.resize(cv2.cvtColor(frame_proc, cv2.COLOR_BGR2GRAY), (160, 90))
+                    if prev_gray_small is not None:
+                        camera_moved = bool(
+                            cv2.mean(cv2.absdiff(gray_small, prev_gray_small))[0] > 25.0
+                        )
+                    prev_gray_small = gray_small
+                except Exception:
+                    camera_moved = False
                 latency = (time.time() - t0) * 1000
                 latencies.append(latency)
                 invocations += 1
@@ -321,13 +363,21 @@ class RecordedAnalysisService:
                     job.progress_percent = 0
 
                 tracker._current_frame = packet.frame_index
-                tracks = tracker.update(dets)
-                for tr in tracks:
+                all_tracks = tracker.update(dets)
+                tracks = tracker.get_active_tracks()
+                for tr in all_tracks:
                     all_track_ids.add(tr.track_id)
                 track_count = len(all_track_ids)
+                person_counts.append(len([d for d in dets if d.class_id == 0]))
+                for deleted_tid in tracker.drain_deleted_track_ids():
+                    orientation_estimator.forget_track(deleted_tid)
+                    temporal_engine.reset_orientation_track(deleted_tid)
+                temporal_engine.cleanup_expired(packet.frame_index)
 
                 observations = []
                 track_bbox_map: dict[int, dict] = {}
+                if hasattr(orientation_estimator, "set_frame"):
+                    orientation_estimator.set_frame(frame_proc)
                 for tr in tracks:
                     obs = orientation_estimator.estimate(tr, packet.timestamp_seconds)
                     try:
@@ -428,11 +478,26 @@ class RecordedAnalysisService:
                     if tid not in current_tids:
                         missing_tids.append(tid)
                 if missing_tids:
+                    occluded_ids = set()
+                    for tid in missing_tids:
+                        last_bbox = temporal_engine.leaving_rule.last_known_bbox.get(tid)
+                        if not last_bbox:
+                            continue
+                        for other_tid, other_bbox in track_bbox_map.items():
+                            if other_tid != tid and _dict_iou(last_bbox, other_bbox) > 0.25:
+                                occluded_ids.add(tid)
+                                break
                     leaving_evs = temporal_engine.mark_missing_tracks(
                         missing_tids,
                         packet.frame_index,
                         job.job_id,
                         timestamp=packet.timestamp_seconds,
+                        occluded_ids=occluded_ids,
+                        camera_moved=camera_moved,
+                        detector_failure=(
+                            packet.frame_index - last_detector_failure_frame
+                            <= process_every_n_frames * 2
+                        ),
                     )
                     for ev in leaving_evs:
                         src = str(job.id) if hasattr(job, "id") else job.job_id
@@ -540,6 +605,7 @@ class RecordedAnalysisService:
                     )
                     for ev in d3_events:
                         self.event_repo.add(ev)
+                        d3_event_count += 1
                         job.event_count += 1
                         if evidence_enabled:
                             rec = self.evidence_manager.save_snapshot(
@@ -598,6 +664,12 @@ class RecordedAnalysisService:
                         "head_movement_switch_threshold": self.behavior_config.head_movement_switch_threshold,
                         "head_movement_window": self.behavior_config.head_movement_window,
                         "tracking_lost_frames": self.behavior_config.tracking_lost_frames,
+                        "seat_region": self.behavior_config.seat_region,
+                        "seat_occupancy_min_observations": self.behavior_config.seat_occupancy_min_observations,
+                        "seat_departure_min_outside_observations": self.behavior_config.seat_departure_min_outside_observations,
+                        "b4_requires_seat_roi": self.behavior_config.b4_requires_seat_roi,
+                        "buffer_max_gap_frames": self.behavior_config.buffer_max_gap_frames,
+                        "multiple_persons_cooldown_frames": self.behavior_config.multiple_persons_cooldown_frames,
                     },
                 }
                 duration = max(0.001, time.time() - t_start)
@@ -619,6 +691,14 @@ class RecordedAnalysisService:
                     "config_version": self.behavior_config.config_version,
                     "suppressed_duplicate_count": sum(self.suppressed_duplicates.values()),
                     "suppressed_by_type": dict(self.suppressed_duplicates),
+                    "d3_episode_count": d3_event_count,
+                    "person_count_max": max(person_counts) if person_counts else 0,
+                    "person_count_mean": (
+                        sum(person_counts) / len(person_counts) if person_counts else 0
+                    ),
+                    "person_count_samples": len(person_counts),
+                    "track_switch_count": len(getattr(tracker, "reassociations", {})),
+                    "deleted_track_count": len(getattr(tracker, "history", {})),
                 }
                 job.progress_percent = 100.0
                 job.transition(JobStatus.completed)

@@ -38,25 +38,29 @@ def test_taxonomy_has_11():
 
 def test_color_policy_11():
     assert COLOR_POLICY["D1"] == (0, 200, 0)
-    assert COLOR_POLICY["D2"] == (255, 0, 0)
+    assert COLOR_POLICY["D2"] == (255, 0, 255)
     assert COLOR_POLICY["D3"] == (0, 255, 255)
-    assert COLOR_POLICY["B1"] == (0, 165, 255)
-    assert COLOR_POLICY["B2"] == (0, 165, 255)
-    assert COLOR_POLICY["B3"] == (0, 165, 255)
-    assert COLOR_POLICY["B5"] == (0, 165, 255)
+    assert COLOR_POLICY["B1"] == (0, 0, 255)
+    assert COLOR_POLICY["B2"] == (0, 0, 255)
+    assert COLOR_POLICY["B3"] == (0, 0, 255)
+    assert COLOR_POLICY["B5"] == (0, 0, 255)
     assert COLOR_POLICY["B4"] == (0, 0, 255)
-    assert "S3" in COLOR_POLICY
+    assert COLOR_POLICY["S3"] == (160, 160, 160)
 
 
 def test_d3_multiple_persons():
+    # Corrected semantics: D3 is an informational episode event. Continuous
+    # multi-person presence does not re-emit merely because cooldown passed;
+    # a new episode (count drops below threshold, then rises) emits again.
     rule = MultiplePersonsRule(threshold=2, cooldown_frames=5)
     dets = [det(10, 10), det(200, 10)]
     assert rule.should_emit(0, dets, None) is True
     rule.record_emission(0)
     assert rule.should_emit(1, dets, None) is False
-    assert rule.should_emit(10, dets, None) is True
+    assert rule.should_emit(10, dets, None) is False
     dets_single = [det(10, 10)]
     assert rule.should_emit(10, dets_single, None) is False
+    assert rule.should_emit(20, dets, None) is True
 
 
 def test_d3_creation():
@@ -69,6 +73,12 @@ def test_d3_creation():
     assert events[0].event_category == "detection"
     assert events[0].track_id is not None
     assert events[0].bbox is not None
+    # No oversized union box: primary bbox is one person's box; every person
+    # box is preserved individually and D3 is informational (no review).
+    assert events[0].bbox["x_max"] - events[0].bbox["x_min"] == 80
+    assert len(events[0].person_bboxes) == 2
+    assert events[0].person_count == 2
+    assert events[0].requires_review is False
 
 
 def test_d3_with_seat_region():

@@ -3,6 +3,22 @@
 
 > AI-assisted examination surveillance system designed to detect predefined suspicious examination events using computer vision, object detection, tracking, and behavioral analysis.
 
+## Corrective pipeline update (2026-12-09)
+
+Event reliability and review workflow were corrected without replacing the
+Laravel 12 + FastAPI/YOLO11n architecture: B4 "Possible Seat Departure" is now
+seat-ROI-gated (track loss alone is diagnostic S3 only, never B4), D3 draws
+individual person boxes as an informational scene event (no union box), stale
+tracks no longer contaminate temporal rules, MediaPipe head-pose was measured
+and kept opt-in (`mediapipe-headpose-v1`; `geometric-v1` remains default), and
+Laravel now groups raw events into reviewable incidents with evidence quality,
+explainable review priority (D3/S3 always low, B4 capped medium), best-evidence
+selection, a Smart Incident Review Queue at `/incidents`, and job-scoped
+playback. Raw events and human decisions are preserved. Details, measured
+runtime numbers, and honest limitations: `docs/AI_PIPELINE_CORRECTIVE_AUDIT.md`
+and the other corrective/validation/feasibility notes in `docs/`. No accuracy
+percentage is claimed without labeled ground truth.
+
 ---
 
 ## Project Information

@@ -17,9 +17,27 @@ class TemporalRule:
         self.buffers: dict[int, list[OrientationObservation]] = {}
         self.last_event_frame: dict[int, int] = {}
         self.active_events: dict[int, bool] = {}
+        self._last_observed_frame: dict[int, int] = {}
 
     def _buffer_for(self, track_id: int) -> list[OrientationObservation]:
         return self.buffers.setdefault(track_id, [])
+
+    def _prepare_buffer(self, track_id: int, frame: int) -> list[OrientationObservation]:
+        last = self._last_observed_frame.get(track_id)
+        if (
+            last is not None
+            and self.config.buffer_max_gap_frames > 0
+            and (frame - last) > self.config.buffer_max_gap_frames
+        ):
+            self.buffers[track_id] = []
+        self._last_observed_frame[track_id] = frame
+        return self._buffer_for(track_id)
+
+    def reset_track(self, track_id: int) -> None:
+        self.buffers.pop(track_id, None)
+        self.last_event_frame.pop(track_id, None)
+        self.active_events.pop(track_id, None)
+        self._last_observed_frame.pop(track_id, None)
 
     def _should_suppress(self, track_id: int, frame: int) -> bool:
         last = self.last_event_frame.get(track_id)
@@ -46,6 +64,11 @@ class TemporalRule:
     ) -> BehaviorEvent:
         start = buf[0]
         end = buf[-1]
+        start_frame = frame - len(buf) + 1
+        if isinstance(start.supporting_geometry, dict) and isinstance(
+            start.supporting_geometry.get("frame_number"), int
+        ):
+            start_frame = int(start.supporting_geometry["frame_number"])
         code = BEHAVIOR_CODE_MAP.get(typ, "B1")
         label = BEHAVIOR_LABEL_MAP.get(typ, typ)
         category = BEHAVIOR_CATEGORY_MAP.get(code, "behavior")
@@ -62,7 +85,7 @@ class TemporalRule:
             event_code=code,
             event_label=label,
             event_category=category,
-            start_frame=frame - len(buf) + 1,
+            start_frame=start_frame,
             end_frame=frame,
             start_time=start.timestamp,
             end_time=end.timestamp,
@@ -82,7 +105,7 @@ class TemporalRule:
 
 class RepeatedLookingLeftRule(TemporalRule):
     def observe(self, obs: OrientationObservation, frame: int) -> BehaviorEvent | None:
-        buf = self._buffer_for(obs.track_id)
+        buf = self._prepare_buffer(obs.track_id, frame)
         buf.append(obs)
         self._prune(obs.track_id)
         if self._should_suppress(obs.track_id, frame):
@@ -102,7 +125,7 @@ class RepeatedLookingLeftRule(TemporalRule):
         return None
 
     def observe_with_job(self, obs, frame, job_id):
-        buf = self._buffer_for(obs.track_id)
+        buf = self._prepare_buffer(obs.track_id, frame)
         buf.append(obs)
         self._prune(obs.track_id)
         if self._should_suppress(obs.track_id, frame):
@@ -124,7 +147,7 @@ class RepeatedLookingLeftRule(TemporalRule):
 
 class RepeatedLookingRightRule(TemporalRule):
     def observe_with_job(self, obs, frame, job_id):
-        buf = self._buffer_for(obs.track_id)
+        buf = self._prepare_buffer(obs.track_id, frame)
         buf.append(obs)
         self._prune(obs.track_id)
         if self._should_suppress(obs.track_id, frame):
@@ -146,7 +169,7 @@ class RepeatedLookingRightRule(TemporalRule):
 
 class LookingBackwardRule(TemporalRule):
     def observe_with_job(self, obs, frame, job_id):
-        buf = self._buffer_for(obs.track_id)
+        buf = self._prepare_buffer(obs.track_id, frame)
         buf.append(obs)
         self._prune(obs.track_id)
         if self._should_suppress(obs.track_id, frame):
@@ -168,7 +191,7 @@ class LookingBackwardRule(TemporalRule):
 
 class ExcessiveHeadMovementRule(TemporalRule):
     def observe_with_job(self, obs, frame, job_id):
-        buf = self._buffer_for(obs.track_id)
+        buf = self._prepare_buffer(obs.track_id, frame)
         buf.append(obs)
         window = self.config.head_movement_window or self.config.window_size
         if len(buf) > window:
@@ -202,6 +225,20 @@ class ExcessiveHeadMovementRule(TemporalRule):
         return None
 
 
+def _centroid_inside_seat(bbox: dict | None, seat_region: dict | None) -> bool | None:
+    if not bbox or not seat_region:
+        return None
+    try:
+        cx = (float(bbox["x_min"]) + float(bbox["x_max"])) / 2
+        cy = (float(bbox["y_min"]) + float(bbox["y_max"])) / 2
+        return bool(
+            float(seat_region["x_min"]) <= cx <= float(seat_region["x_max"])
+            and float(seat_region["y_min"]) <= cy <= float(seat_region["y_max"])
+        )
+    except Exception:
+        return None
+
+
 class LeavingSeatRule(TemporalRule):
     def __init__(self, config: BehaviorConfig):
         super().__init__(config)
@@ -212,6 +249,30 @@ class LeavingSeatRule(TemporalRule):
         self.last_known_frame: dict[int, int] = {}
         self.state: dict[int, str] = {}
         self.b4_emitted: dict[int, bool] = {}
+        self.seat_seen_count: dict[int, int] = {}
+        self.seat_inside_count: dict[int, int] = {}
+        self.seat_outside_after_inside_count: dict[int, int] = {}
+        self.seat_validation_history: dict[int, dict] = {}
+
+    def _reset_seat_counts(self, track_id: int) -> None:
+        self.seat_seen_count[track_id] = 0
+        self.seat_inside_count[track_id] = 0
+        self.seat_outside_after_inside_count[track_id] = 0
+
+    def seat_validation(self, track_id: int) -> dict:
+        return {
+            "seat_region_configured": bool(self.config.seat_region),
+            "requires_roi": bool(self.config.b4_requires_seat_roi),
+            "seat_occupancy_observations": int(self.seat_inside_count.get(track_id, 0)),
+            "required_occupancy_observations": int(self.config.seat_occupancy_min_observations),
+            "observed_departure_observations": int(
+                self.seat_outside_after_inside_count.get(track_id, 0)
+            ),
+            "required_departure_observations": int(
+                self.config.seat_departure_min_outside_observations
+            ),
+            "experimental": True,
+        }
 
     def mark_seen(self, track_id: int, frame: int, bbox: dict | None = None, timestamp: float = 0):
         self.last_seen[track_id] = frame
@@ -219,19 +280,58 @@ class LeavingSeatRule(TemporalRule):
         self.absence[track_id] = 0
         prev = self.state.get(track_id, "PRESENT")
         if prev in ("ABSENT_PENDING", "ABSENT_CONFIRMED"):
-            self.state[track_id] = "RETURNED"
+            self._reset_seat_counts(track_id)
+            self.state[track_id] = "PRESENT"
         else:
             self.state[track_id] = "PRESENT"
         self.b4_emitted[track_id] = False
         self.last_event_frame.pop(track_id, None)
         if bbox is not None:
             self.last_known_bbox[track_id] = dict(bbox)
+            self.seat_seen_count[track_id] = self.seat_seen_count.get(track_id, 0) + 1
+            inside = _centroid_inside_seat(bbox, self.config.seat_region)
+            if inside is True:
+                self.seat_inside_count[track_id] = self.seat_inside_count.get(track_id, 0) + 1
+            elif inside is False and self.seat_inside_count.get(track_id, 0) > 0:
+                self.seat_outside_after_inside_count[track_id] = (
+                    self.seat_outside_after_inside_count.get(track_id, 0) + 1
+                )
         if timestamp:
             self.last_seen_time[track_id] = timestamp
-        if self.state[track_id] == "RETURNED":
-            self.state[track_id] = "PRESENT"
 
-    def mark_missing(self, track_id: int, frame: int, timestamp: float = 0) -> BehaviorEvent | None:
+    def forget_track(self, track_id: int) -> None:
+        if track_id in self.last_seen:
+            self.seat_validation_history[track_id] = {
+                "last_seen_frame": self.last_seen.get(track_id),
+                "last_known_bbox": self.last_known_bbox.get(track_id),
+                "validation": self.seat_validation(track_id),
+                "state": self.state.get(track_id),
+            }
+        for store in (
+            self.absence,
+            self.last_seen,
+            self.last_known_bbox,
+            self.last_seen_time,
+            self.last_known_frame,
+            self.state,
+            self.b4_emitted,
+            self.seat_seen_count,
+            self.seat_inside_count,
+            self.seat_outside_after_inside_count,
+        ):
+            store.pop(track_id, None)
+        self.last_event_frame.pop(track_id, None)
+
+    def mark_missing(
+        self,
+        track_id: int,
+        frame: int,
+        timestamp: float = 0,
+        *,
+        occluded: bool = False,
+        camera_moved: bool = False,
+        detector_failure: bool = False,
+    ) -> BehaviorEvent | None:
         if track_id not in self.last_seen:
             return None
         absence = frame - self.last_seen[track_id]
@@ -243,6 +343,21 @@ class LeavingSeatRule(TemporalRule):
         if self.b4_emitted.get(track_id, False):
             return None
         if self._should_suppress(track_id, frame):
+            return None
+        if occluded or camera_moved or detector_failure:
+            return None
+        if self.config.b4_requires_seat_roi and not self.config.seat_region:
+            return None
+        validation = self.seat_validation(track_id)
+        if (
+            validation["seat_occupancy_observations"]
+            < validation["required_occupancy_observations"]
+        ):
+            return None
+        if (
+            validation["observed_departure_observations"]
+            < validation["required_departure_observations"]
+        ):
             return None
         if absence >= self.config.leaving_absence_frames:
             self.last_event_frame[track_id] = frame
@@ -283,7 +398,12 @@ class LeavingSeatRule(TemporalRule):
                 missing_observations=absence,
                 config_version=self.config.config_version,
                 method_version="centroid-v1",
-                explanation=f"Prolonged absence {absence} frames >= {self.config.leaving_absence_frames} (MVP proxy: track missing)",
+                explanation=(
+                    f"Possible Seat Departure - Requires Review (experimental): "
+                    f"seat occupancy {validation['seat_occupancy_observations']} obs, "
+                    f"observed departure {validation['observed_departure_observations']} obs, "
+                    f"absence {absence} frames >= {self.config.leaving_absence_frames}"
+                ),
                 two_frame_evidence=two_frame_evidence,
                 last_detection_frame_number=last_detection_frame,
                 last_detection_timestamp=last_detection_timestamp,
@@ -291,6 +411,8 @@ class LeavingSeatRule(TemporalRule):
                 trigger_frame_number=frame,
                 trigger_timestamp=timestamp,
                 absence_processed_frames=absence,
+                seat_validation=validation,
+                experimental=True,
             )
         return None
 
@@ -308,6 +430,25 @@ class TrackingLostRule:
         self.last_known_frame: dict[int, int] = {}
         self.state: dict[int, str] = {}
         self.s3_emitted: dict[int, bool] = {}
+        self.history: dict[int, dict] = {}
+
+    def forget_track(self, track_id: int) -> None:
+        if track_id in self.last_seen:
+            self.history[track_id] = {
+                "last_seen_frame": self.last_seen.get(track_id),
+                "last_known_bbox": self.last_known_bbox.get(track_id),
+                "state": self.state.get(track_id),
+            }
+        for store in (
+            self.last_seen,
+            self.last_known_bbox,
+            self.last_seen_time,
+            self.last_known_frame,
+            self.state,
+            self.s3_emitted,
+        ):
+            store.pop(track_id, None)
+        self.last_event_frame.pop(track_id, None)
 
     def mark_seen(self, track_id: int, frame: int, bbox: dict | None = None, timestamp: float = 0):
         self.last_seen[track_id] = frame
@@ -381,7 +522,8 @@ class TrackingLostRule:
                 missing_observations=absence,
                 config_version=self.config.config_version,
                 method_version="centroid-v1",
-                explanation=f"Tracking lost: absence {absence} frames >= {self.config.tracking_lost_frames} (track cannot be recovered)",
+                explanation=f"Tracking Lost (diagnostic): absence {absence} frames >= {self.config.tracking_lost_frames}; insufficient evidence to infer seat departure",
+                requires_review=False,
                 two_frame_evidence=two_frame_evidence,
                 last_detection_frame_number=last_detection_frame,
                 last_detection_timestamp=last_detection_timestamp,

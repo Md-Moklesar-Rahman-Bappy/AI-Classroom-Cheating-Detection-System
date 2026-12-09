@@ -203,7 +203,7 @@ def test_evidence_failure(tmp_path=Path(tempfile.gettempdir())):
         class_id=67,
         class_name="cell phone",
         confidence=0.9,
-        bbox=BoundingBox(x_min=0, y_min=0, x_max=10, y_max=10),
+        bbox=BoundingBox(x_min=5, y_min=2, x_max=45, y_max=42),
     )
     detector = FakeDetector(detections_per_frame=[[phone], [], []])
     job_repo = InMemoryJobRepository()
@@ -226,7 +226,7 @@ def test_duplicate_suppression_and_cooldown(tmp_path=Path(tempfile.gettempdir())
         class_id=67,
         class_name="cell phone",
         confidence=0.9,
-        bbox=BoundingBox(x_min=0, y_min=0, x_max=10, y_max=10),
+        bbox=BoundingBox(x_min=5, y_min=2, x_max=45, y_max=42),
     )
     detector = FakeDetector(detections_per_frame=[[phone], [phone], [phone], [phone], [phone]])
     job_repo = InMemoryJobRepository()
@@ -297,7 +297,7 @@ def test_phone_detections(tmp_path=Path(tempfile.gettempdir())):
         class_id=67,
         class_name="cell phone",
         confidence=0.95,
-        bbox=BoundingBox(x_min=5, y_min=5, x_max=20, y_max=20),
+        bbox=BoundingBox(x_min=5, y_min=2, x_max=45, y_max=42),
     )
     detector = FakeDetector(detections_per_frame=[[phone], []])
     job_repo = InMemoryJobRepository()

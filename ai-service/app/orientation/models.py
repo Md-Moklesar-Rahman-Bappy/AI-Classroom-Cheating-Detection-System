@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from typing import Literal
 
-OrientationState = Literal["forward", "left", "right", "backward", "uncertain", "unavailable"]
+OrientationState = Literal[
+    "forward", "left", "right", "down", "backward", "uncertain", "unavailable"
+]
 
 
 @dataclass

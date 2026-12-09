@@ -10,12 +10,17 @@ class GeometricOrientationEstimator(OrientationEstimator):
         right_threshold: float = 0.15,
         backward_aspect: float = 1.8,
         method_version: str = "geometric-v1",
+        backward_max_bbox_height: float = 140.0,
     ):
         self.left_threshold = left_threshold
         self.right_threshold = right_threshold
         self.backward_aspect = backward_aspect
         self.method_version = method_version
+        self.backward_max_bbox_height = backward_max_bbox_height
         self._prev_centers: dict[int, tuple[float, float]] = {}
+
+    def forget_track(self, track_id: int) -> None:
+        self._prev_centers.pop(track_id, None)
 
     def estimate(self, track: Track, timestamp: float) -> OrientationObservation:
         bbox = track.bbox.bbox
@@ -60,7 +65,7 @@ class GeometricOrientationEstimator(OrientationEstimator):
         delta_norm = (cx - prev_cx) / max(w, 1)
         aspect = h / max(w, 1)
 
-        if aspect > self.backward_aspect:
+        if aspect > self.backward_aspect and h <= self.backward_max_bbox_height:
             state = "backward"
         elif delta_norm < self.left_threshold:
             state = "left"
@@ -69,11 +74,7 @@ class GeometricOrientationEstimator(OrientationEstimator):
         else:
             state = "forward"
 
-        if abs(delta_norm) < 0.02 and state in ("left", "right"):
-            state = "uncertain"
-            reason = "insufficient_delta"
-        else:
-            reason = None
+        reason = None
 
         if state == "uncertain" and reason is None:
             reason = "stable_forward"

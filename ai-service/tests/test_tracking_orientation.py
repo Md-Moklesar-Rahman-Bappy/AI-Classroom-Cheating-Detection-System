@@ -160,17 +160,22 @@ def test_reappearance():
 
 
 def test_seat_departure():
-    cfg = BehaviorConfig(leaving_absence_frames=5, cooldown_frames=10)
+    # Corrected: track loss alone never yields B4 (no seat ROI configured).
+    # With tracking_lost_frames=3 the diagnostic S3 fires instead.
+    cfg = BehaviorConfig(
+        leaving_absence_frames=5,
+        cooldown_frames=10,
+        tracking_lost_frames=3,
+        tracking_lost_cooldown=10,
+    )
     engine = TemporalEventEngine(cfg)
     engine.mark_seen(1, 0)
-    for f in range(1, 6):
+    seen_codes = []
+    for f in range(1, 8):
         ev = engine.mark_missing_tracks([1], f, "job1")
-        if f < 5:
-            assert ev == []
-        else:
-            assert len(ev) == 1
-            assert ev[0].event_type == "Leaving Seat"
-            assert "absence" in ev[0].explanation
+        seen_codes += [e.event_code for e in ev]
+    assert "B4" not in seen_codes
+    assert seen_codes.count("S3") == 1
 
 
 def test_cooldown_and_duplicate_suppression():

@@ -24,16 +24,16 @@ class TemporalEventEngine:
         self.insufficient_rule = InsufficientEvidenceRule()
         self.events: list[BehaviorEvent] = []
 
+    def _orientation_rules(self):
+        return [self.left_rule, self.right_rule, self.backward_rule, self.head_movement_rule]
+
     def process_observation(
         self, obs: OrientationObservation, frame: int, job_id: str
     ) -> list[BehaviorEvent]:
+        if isinstance(obs.supporting_geometry, dict):
+            obs.supporting_geometry.setdefault("frame_number", frame)
         emitted: list[BehaviorEvent] = []
-        for rule in [
-            self.left_rule,
-            self.right_rule,
-            self.backward_rule,
-            self.head_movement_rule,
-        ]:
+        for rule in self._orientation_rules():
             ev = rule.observe_with_job(obs, frame, job_id)
             if ev:
                 ev.job_id = job_id
@@ -50,9 +50,18 @@ class TemporalEventEngine:
         self.tracking_lost_rule.mark_seen(track_id, frame, bbox=bbox, timestamp=timestamp)
 
     def mark_missing_tracks(
-        self, missing_ids: list[int], frame: int, job_id: str, timestamp: float = 0
+        self,
+        missing_ids: list[int],
+        frame: int,
+        job_id: str,
+        timestamp: float = 0,
+        *,
+        occluded_ids: set[int] | None = None,
+        camera_moved: bool = False,
+        detector_failure: bool = False,
     ) -> list[BehaviorEvent]:
         emitted = []
+        occluded_ids = occluded_ids or set()
         for tid in missing_ids:
             ev_lost = self.tracking_lost_rule.mark_missing(tid, frame, timestamp=timestamp)
             if ev_lost:
@@ -60,12 +69,39 @@ class TemporalEventEngine:
                 self.events.append(ev_lost)
                 emitted.append(ev_lost)
                 continue
-            ev = self.leaving_rule.mark_missing(tid, frame, timestamp=timestamp)
+            ev = self.leaving_rule.mark_missing(
+                tid,
+                frame,
+                timestamp=timestamp,
+                occluded=tid in occluded_ids,
+                camera_moved=camera_moved,
+                detector_failure=detector_failure,
+            )
             if ev:
                 ev.job_id = job_id
                 self.events.append(ev)
                 emitted.append(ev)
         return emitted
+
+    def reset_orientation_track(self, track_id: int) -> None:
+        for rule in self._orientation_rules():
+            rule.reset_track(track_id)
+
+    def forget_track(self, track_id: int) -> None:
+        self.reset_orientation_track(track_id)
+        self.leaving_rule.forget_track(track_id)
+        self.tracking_lost_rule.forget_track(track_id)
+
+    def cleanup_expired(self, frame: int) -> list[int]:
+        threshold = self.config.leaving_absence_frames + max(
+            self.config.buffer_max_gap_frames, self.config.tracking_lost_cooldown
+        )
+        expired = []
+        for tid in list(self.leaving_rule.last_seen.keys()):
+            if (frame - self.leaving_rule.last_seen[tid]) > threshold:
+                expired.append(tid)
+                self.forget_track(tid)
+        return expired
 
     def is_insufficient(self, obs: OrientationObservation) -> bool:
         return self.insufficient_rule.check(obs)

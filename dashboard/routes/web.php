@@ -8,11 +8,15 @@ use App\Http\Controllers\DetectionEventController;
 use App\Http\Controllers\EvidenceController;
 use App\Http\Controllers\ExamRoomController;
 use App\Http\Controllers\ExamSessionController;
+use App\Http\Controllers\IncidentController;
 use App\Http\Controllers\LiveController;
 use App\Http\Controllers\ModelVersionController;
+use App\Http\Controllers\PlaybackController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ReviewDecisionController;
+use App\Http\Controllers\SecurityController;
+use App\Http\Controllers\TrashController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\VideoAssetController;
 use App\Models\ProcessingMetric;
@@ -50,6 +54,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('analysis-jobs/{analysisJob}/report', [ReportController::class, 'show'])->name('reports.show');
     Route::get('analysis-jobs/{analysisJob}/report/download', [ReportController::class, 'download'])->name('reports.download');
     Route::resource('detection-events', DetectionEventController::class)->only(['index', 'show']);
+    Route::get('incidents', [IncidentController::class, 'index'])->name('incidents.index');
+    Route::get('incidents/{incident}', [IncidentController::class, 'show'])->name('incidents.show');
     Route::delete('detection-events/{detectionEvent}', [DetectionEventController::class, 'destroy'])->name('detection-events.destroy')->middleware('role:system_admin,exam_admin');
     Route::post('detection-events/bulk-delete', [DetectionEventController::class, 'bulkDestroy'])->name('detection-events.bulk-delete')->middleware('role:system_admin,exam_admin');
     Route::post('detection-events/bulk-restore', [DetectionEventController::class, 'bulkRestore'])->name('detection-events.bulk-restore')->middleware('role:system_admin,exam_admin');
@@ -66,16 +72,16 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index')->middleware('role:system_admin,auditor,exam_admin');
     Route::post('users/{id}/restore', [UserController::class, 'restore'])->name('users.restore')->middleware('role:system_admin');
     Route::resource('users', UserController::class)->middleware('role:system_admin');
-    Route::middleware(['auth','verified'])->group(function () {
-        Route::get('playback/{videoAsset}', [\App\Http\Controllers\PlaybackController::class, 'show'])->name('playback.show');
-        Route::get('playback/{videoAsset}/tracks', [\App\Http\Controllers\PlaybackController::class, 'tracks'])->name('playback.tracks');
-        Route::get('playback/{videoAsset}/stream', [\App\Http\Controllers\PlaybackController::class, 'stream'])->name('playback.stream');
+    Route::middleware(['auth', 'verified'])->group(function () {
+        Route::get('playback/{videoAsset}', [PlaybackController::class, 'show'])->name('playback.show');
+        Route::get('playback/{videoAsset}/tracks', [PlaybackController::class, 'tracks'])->name('playback.tracks');
+        Route::get('playback/{videoAsset}/stream', [PlaybackController::class, 'stream'])->name('playback.stream');
     });
-    Route::get('trash', [\App\Http\Controllers\TrashController::class, 'index'])->name('trash.index')->middleware('role:system_admin,exam_admin');
-    Route::post('trash/restore/{id}', [\App\Http\Controllers\TrashController::class, 'restore'])->name('trash.restore')->middleware('role:system_admin,exam_admin');
-    Route::post('trash/force/{id}', [\App\Http\Controllers\TrashController::class, 'forceDelete'])->name('trash.force')->middleware('role:system_admin');
-    Route::post('trash/bulk-restore', [\App\Http\Controllers\TrashController::class, 'bulkRestore'])->name('trash.bulk-restore')->middleware('role:system_admin,exam_admin');
-    Route::post('trash/bulk-force', [\App\Http\Controllers\TrashController::class, 'bulkForceDelete'])->name('trash.bulk-force')->middleware('role:system_admin');
+    Route::get('trash', [TrashController::class, 'index'])->name('trash.index')->middleware('role:system_admin,exam_admin');
+    Route::post('trash/restore/{id}', [TrashController::class, 'restore'])->name('trash.restore')->middleware('role:system_admin,exam_admin');
+    Route::post('trash/force/{id}', [TrashController::class, 'forceDelete'])->name('trash.force')->middleware('role:system_admin');
+    Route::post('trash/bulk-restore', [TrashController::class, 'bulkRestore'])->name('trash.bulk-restore')->middleware('role:system_admin,exam_admin');
+    Route::post('trash/bulk-force', [TrashController::class, 'bulkForceDelete'])->name('trash.bulk-force')->middleware('role:system_admin');
     Route::get('live', [LiveController::class, 'index'])->name('live.index')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::post('live/start', [LiveController::class, 'start'])->name('live.start')->middleware('role:system_admin,exam_admin,invigilator');
     Route::get('live/{sessionId}', [LiveController::class, 'show'])->name('live.show')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
@@ -95,9 +101,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         return view('metrics.index', compact('metrics'));
     })->name('metrics.index');
     Route::middleware('role:system_admin')->group(function () {
-        Route::get('security', [\App\Http\Controllers\SecurityController::class, 'index'])->name('security.index');
-        Route::post('security/unblock-pair', [\App\Http\Controllers\SecurityController::class, 'unblockPair'])->name('security.unblock-pair');
-        Route::post('security/unblock-ip/{ip?}', [\App\Http\Controllers\SecurityController::class, 'unblockIp'])->name('security.unblock-ip');
+        Route::get('security', [SecurityController::class, 'index'])->name('security.index');
+        Route::post('security/unblock-pair', [SecurityController::class, 'unblockPair'])->name('security.unblock-pair');
+        Route::post('security/unblock-ip/{ip?}', [SecurityController::class, 'unblockIp'])->name('security.unblock-ip');
     });
 });
 

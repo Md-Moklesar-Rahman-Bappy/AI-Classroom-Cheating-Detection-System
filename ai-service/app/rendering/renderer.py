@@ -4,19 +4,30 @@ import numpy as np
 from ..behaviors.models import BehaviorEvent
 from ..orientation.models import OrientationObservation
 from ..schemas.models import DetectionResult
+from .boxes import (
+    ACCUMULATING_COLOR,
+    INCIDENT_COLOR,
+    ORIENTATION_COLOR,
+    PERSON_COLOR,
+    PHONE_COLOR,
+    TRACKING_LOST_COLOR,
+    UNCERTAIN_COLOR,
+    draw_dashed_rectangle,
+    draw_label_chip,
+)
 
 EVIDENCE_COLORS = {
-    "D1": (0, 200, 0),
-    "D2": (255, 0, 0),
+    "D1": PERSON_COLOR,
+    "D2": PHONE_COLOR,
     "D3": (0, 255, 255),
-    "B1": (0, 165, 255),
-    "B2": (0, 165, 255),
-    "B3": (0, 165, 255),
-    "B4": (0, 0, 255),
-    "B5": (0, 165, 255),
-    "S1": (0, 200, 0),
-    "S2": (180, 180, 180),
-    "S3": (128, 128, 128),
+    "B1": INCIDENT_COLOR,
+    "B2": INCIDENT_COLOR,
+    "B3": INCIDENT_COLOR,
+    "B4": INCIDENT_COLOR,
+    "B5": INCIDENT_COLOR,
+    "S1": PERSON_COLOR,
+    "S2": UNCERTAIN_COLOR,
+    "S3": TRACKING_LOST_COLOR,
 }
 
 EVIDENCE_LABELS = {
@@ -33,19 +44,18 @@ EVIDENCE_LABELS = {
     "S3": "S3 Tracking Lost",
 }
 
-COLORS = {0: (0, 200, 0), 67: (255, 0, 0)}
+COLORS = {0: PERSON_COLOR, 67: PHONE_COLOR}
 STATE_COLORS = {
-    "forward": (0, 200, 0),
-    "left": (0, 165, 255),
-    "right": (0, 165, 255),
-    "backward": (0, 165, 255),
-    "uncertain": (180, 180, 180),
-    "unavailable": (120, 120, 120),
+    "forward": PERSON_COLOR,
+    "left": ACCUMULATING_COLOR,
+    "right": ACCUMULATING_COLOR,
+    "backward": ACCUMULATING_COLOR,
+    "uncertain": UNCERTAIN_COLOR,
+    "unavailable": TRACKING_LOST_COLOR,
 }
-EVENT_COLOR = (0, 0, 255)
-PHONE_COLOR = (255, 0, 0)
-INSUFFICIENT_COLOR = (180, 180, 180)
-ACCUMULATING_COLOR = (0, 215, 255)
+EVENT_COLOR = INCIDENT_COLOR
+PHONE_COLOR_LEGACY = (255, 0, 0)
+INSUFFICIENT_COLOR = UNCERTAIN_COLOR
 OTHER_STUDENT_COLOR = (160, 160, 160)
 
 
@@ -66,84 +76,95 @@ class BoundingBoxRenderer:
             annotator = EvidenceAnnotator()
             return annotator.annotate(frame, evidence_event, tracks=tracks, detections=detections)
         out = frame.copy()
+        h, w = out.shape[:2]
         active_event_tids = set()
+        event_by_tid = {}
         if behavior_events:
             for ev in behavior_events:
                 active_event_tids.add(ev.track_id)
+                event_by_tid[ev.track_id] = ev
 
         obs_by_tid = {}
         if observations:
             for o in observations:
                 obs_by_tid[o.track_id] = o
 
-        for det in detections:
-            b = det.bbox
-            if det.class_id == 67:
-                color = PHONE_COLOR
-            else:
-                color = COLORS.get(det.class_id, (200, 200, 200))
-            x1, y1, x2, y2 = int(b.x_min), int(b.y_min), int(b.x_max), int(b.y_max)
-            cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-            label = f"{det.class_name} {det.confidence:.2f}"
-            cv2.putText(
-                out,
-                label,
-                (x1, max(10, y1 - 6)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                color,
-                1,
-                cv2.LINE_AA,
-            )
+        occupied_labels: list[tuple[int, int, int, int]] = []
+
+        phone_dets = [d for d in detections if d.class_id == 67]
+        if not tracks:
+            for det in detections:
+                b = det.bbox
+                color = PHONE_COLOR if det.class_id == 67 else PERSON_COLOR
+                x1, y1, x2, y2 = int(b.x_min), int(b.y_min), int(b.x_max), int(b.y_max)
+                x1, y1 = max(0, x1), max(0, y1)
+                x2, y2 = min(w - 1, x2), min(h - 1, y2)
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                label = f"{det.class_name} {det.confidence:.2f}"
+                chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
+                rect = draw_label_chip(out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels)
+                occupied_labels.append(rect)
+        else:
+            for det in phone_dets:
+                b = det.bbox
+                x1, y1, x2, y2 = int(b.x_min), int(b.y_min), int(b.x_max), int(b.y_max)
+                x1, y1 = max(0, x1), max(0, y1)
+                x2, y2 = min(w - 1, x2), min(h - 1, y2)
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                cv2.rectangle(out, (x1, y1), (x2, y2), PHONE_COLOR, 2)
+                chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
+                rect = draw_label_chip(
+                    out, x1, chip_y, f"phone {det.confidence:.2f}", PHONE_COLOR, scale=0.45
+                )
+                occupied_labels.append(rect)
 
         if tracks:
             for tr in tracks:
+                if getattr(tr, "missing", 0) > 0:
+                    continue
                 b = tr.bbox.bbox
                 tid = tr.track_id
                 obs = obs_by_tid.get(tid)
-                if tid in active_event_tids:
-                    ev = next((e for e in behavior_events if e.track_id == tid), None)
-                    code = getattr(ev, "event_code", "B1") if ev else "B1"
-                    color = EVIDENCE_COLORS.get(code, EVENT_COLOR)
-                    state = (
-                        getattr(ev, "event_label", obs.orientation_state if obs else "suspicious")
-                        if ev
-                        else (obs.orientation_state if obs else "suspicious")
-                    )
-                elif obs and obs.orientation_state in ("uncertain", "unavailable"):
-                    color = INSUFFICIENT_COLOR
-                    state = obs.orientation_state
-                elif obs and obs.orientation_state in ("left", "right", "backward"):
-                    has_event = any(ev.track_id == tid for ev in (behavior_events or []))
-                    if not has_event:
-                        color = ACCUMULATING_COLOR
-                    else:
-                        color = EVENT_COLOR
-                    state = obs.orientation_state
-                else:
-                    color = STATE_COLORS.get(
-                        obs.orientation_state if obs else "forward", (0, 200, 0)
-                    )
-                    state = obs.orientation_state if obs else "forward"
+                ev = event_by_tid.get(tid)
                 x1, y1, x2, y2 = int(b.x_min), int(b.y_min), int(b.x_max), int(b.y_max)
-                cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-                label = f"ID:{tid} {state}"
-                if obs:
-                    label += f" q:{obs.measurement_quality}"
-                if tid in active_event_tids:
-                    ev = next((e for e in behavior_events if e.track_id == tid), None)
-                    if ev:
-                        label += f" {ev.event_code} {ev.event_label}"
-                cv2.putText(
-                    out,
-                    label,
-                    (x1, max(10, y1 - 18)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    color,
-                    1,
-                    cv2.LINE_AA,
-                )
+                x1, y1 = max(0, x1), max(0, y1)
+                x2, y2 = min(w - 1, x2), min(h - 1, y2)
+                if x2 <= x1 or y2 <= y1:
+                    continue
+
+                if ev is not None and getattr(ev, "event_code", "") == "S3":
+                    draw_dashed_rectangle(out, x1, y1, x2, y2, TRACKING_LOST_COLOR, 2)
+                    color = TRACKING_LOST_COLOR
+                    label = f"ID:{tid} Tracking Lost (diagnostic)"
+                elif ev is not None:
+                    code = getattr(ev, "event_code", "B1")
+                    color = EVIDENCE_COLORS.get(code, INCIDENT_COLOR)
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    label = f"ID:{tid} {code} {getattr(ev, 'event_label', '')}".strip()
+                elif obs and obs.orientation_state in ("uncertain", "unavailable"):
+                    color = UNCERTAIN_COLOR
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    label = f"ID:{tid} {obs.orientation_state}"
+                elif obs and obs.orientation_state in ("left", "right", "backward"):
+                    color = ACCUMULATING_COLOR
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    label = f"ID:{tid} {obs.orientation_state}"
+                else:
+                    color = PERSON_COLOR
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    state = obs.orientation_state if obs else "forward"
+                    label = f"ID:{tid} {state}"
+
+                if obs is not None and obs.orientation_state not in ("uncertain", "unavailable"):
+                    head_h = max(4, int((y2 - y1) * 0.25))
+                    cv2.line(out, (x1, y1 + head_h), (x2, y1 + head_h), ORIENTATION_COLOR, 2)
+
+                chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
+                rect = draw_label_chip(out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels)
+                occupied_labels.append(rect)
         return out
 
     def render_evidence(

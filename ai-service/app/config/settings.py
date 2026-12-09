@@ -55,6 +55,35 @@ class Settings(BaseSettings):
     head_movement_window: int = 15
     tracking_lost_frames: int = 15
     tracking_lost_cooldown: int = 30
+    multiple_persons_cooldown_frames: int = 90
+    seat_occupancy_min_observations: int = 10
+    seat_departure_min_outside_observations: int = 1
+    b4_requires_seat_roi: bool = True
+    buffer_max_gap_frames: int = 120
+    orientation_backward_max_bbox_height: float = 140.0
+    # Optional explicitly configured seat ROI in processed-frame coordinates.
+    # Null by default: without an ROI, B4 (Possible Seat Departure) is never
+    # emitted and tracking loss stays diagnostic S3 only.
+    seat_region_x_min: float | None = None
+    seat_region_y_min: float | None = None
+    seat_region_x_max: float | None = None
+    seat_region_y_max: float | None = None
+
+    def seat_region(self) -> dict | None:
+        vals = (
+            self.seat_region_x_min,
+            self.seat_region_y_min,
+            self.seat_region_x_max,
+            self.seat_region_y_max,
+        )
+        if any(v is None for v in vals):
+            return None
+        return {
+            "x_min": float(vals[0]),
+            "y_min": float(vals[1]),
+            "x_max": float(vals[2]),
+            "y_max": float(vals[3]),
+        }
 
     allowed_video_mimes: list[str] = [
         "video/mp4",

@@ -24,6 +24,7 @@ __pycache__/
 /yolo8n.pt
 *.pt
 *.onnx
+*.task
 
 
 # Phase 2/3 - generated artifacts
