@@ -36,13 +36,13 @@
 - No facial recognition/bio storage; evidence incident-only limited to phone events pending Phase 4+
 
 ## Current integration (2026-12-09, branch cleanup/production-readiness)
-- Dev database asset `video_assets.id=4` has no file under `storage/app/video_assets/` (storage was cleaned): its historical job 16 artifacts (35 events/evidence, 20 incident groups) remain intact and playback works, but a fresh analysis of that asset fails fast with "Video file not found" until the video is re-uploaded. Do not delete the asset row to hide this.
-- `ProcessAnalysisJob` returns early when a job already has `remote_job_id` (duplicate-submission guard after marking the job `processing`). Production dispatch paths never preset `remote_job_id` (retries create a new job), so this only affects manually crafted rows; a resume-sync path is now implemented (see final bullet in this section).
+- Dev database assets `video_assets.id=4` and `id=5` are marked `valid` but have no physical file under private storage (`video_assets/{stored_filename}`): historical linked records remain intact, but new analysis/edit/retry for those assets is blocked until the videos are re-uploaded. Do not delete the rows or mark them valid by fiat to hide this. (Supersedes the earlier asset-4-only wording.)
+- `ProcessAnalysisJob` no longer dead-ends on an existing `remote_job_id`: it resumes polling/sync without resubmitting, preserves correlation IDs and terminal states, and reschedules bounded polling while the remote job is still processing (see the `remote_event_id` bullet below and `docs/FINAL_REMAINING_WORK_AUDIT.md`).
 - Python suite: all 220 tests pass in five batches covering all 24 test files, but a single monolithic `pytest` run exceeds the tool timeout on this CPU-only host (recorded/live video-processing tests dominate). No test is skipped for slowness.
-- Head pose default is `hybrid-v1` (MediaPipe detected face when provisioned → Haar detected ROI with uncertain state → unvalidated geometric estimate). No accuracy is claimed without labeled ground truth, and the runtime probe (`ai-service/scripts/head_pose_runtime_probe.py`) is currently blocked on this host because no real video file is present (only 0-12 byte fixtures); re-upload a real authorized video before measuring real-footage rates. See `docs/HEAD_POSE_TRACKING_STABILITY_AUDIT.md`.
+- Head pose default is `hybrid-v1` (MediaPipe detected face when provisioned → Haar detected ROI with uncertain state → unvalidated geometric estimate). No accuracy is claimed without labeled ground truth. A real authorized local classroom video was later processed end-to-end (AnalysisJob 19), and a MediaPipe sample measured **0 faces on 20 sampled frames** on that footage, so MediaPipe remains unvalidated for representative classroom distance/small faces and the hybrid fallback must remain. See `docs/HEAD_POSE_TRACKING_STABILITY_AUDIT.md` and `docs/FINAL_REMAINING_WORK_AUDIT.md`.
 - `ProcessAnalysisJob` now resumes sync for a `processing` job that already has `remote_job_id` (fetch remote result, handle cancelled/failed/processing, then import idempotently by `remote_event_id`) instead of returning early, as the earlier bullet above described. Fresh submissions still cannot duplicate a remote submission.
 - Authorization is role-based only (custom `roles()` relation, not Spatie): `User::assignRole()` does not exist; assign via `roles()->sync([...])` with seeded role rows.
-- Report download falls back to HTML (DomPDF not installed) — see Reports & Trash below.
+- Report download uses DomPDF when installed (verified genuine PDF here) and otherwise falls back to an honestly labelled HTML download — see Reports & Trash below.
 
 ## Head Orientation (2026-12-10 hotfix)
 - **MediaPipe model required for B1/B2**: Without `face_landmarker.task` provisioned, system falls back to Haar (head bbox only, no yaw/pitch) → all observations "uncertain" → B1/B2 events never fire. This is correct (no direction guessing without data). Provision model in `ai-service/models/face_landmarker.task` or set `MEDIAPIPE_FACE_MODEL_PATH` env var for production head orientation detection. See `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`.
@@ -52,7 +52,7 @@
 - **No accuracy claims**: Precision/recall/F1 not measured (no labeled ground truth). Runtime validation uses synthetic data only. See `docs/HEAD_POSE_RUNTIME_REPORT.md`.
 
 ## Reports & Trash
-- DomPDF is not installed: report download falls back to an HTML attachment (labelled Download, not PDF).
+- DomPDF is installed in this environment and genuine PDF output is regression-verified (`application/pdf` + `%PDF-` signature). Installations without the package fall back to an HTML attachment (labelled Download, not PDF); HTML must never be called PDF.
 - Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as '�'.
 - Authorization is role-based only; there is no per-session ownership scoping in the schema.
 
@@ -61,5 +61,14 @@
 - The briefed "73 deleted records" state was **not present** in the dev DB at audit time (1 trashed VideoAsset). Category mapping for that pattern is documented in `docs/TRASH_RESTRICTION_EXPLANATION.md`.
 - **Dev-server OPcache pitfall**: XAMPP Windows OPcache (`validate_timestamps=Off`) serves stale classes/views to long-running `php artisan serve` processes (observed as a false `/video-assets` 500 after model edits). Restart the dev server after changing models, or enable timestamp revalidation locally. Not a production-code defect.
 - Accessibility is aligned in practice (labels, focus, ARIA on sitemap/accordion, text+colour status) but **no formal WCAG certification or screen-reader lab testing** was performed. Browser responsive validation used the seeded local admin account; other roles were covered by feature tests, not separate browser sessions.
-- Report PDF download still depends on DomPDF being installed (see above); playback overlay tracks remain fixture-based (`storage/app/playback/{id}/tracks.json`).
+- Report PDF download depends on DomPDF being installed (installed and verified here; see above); playback overlay tracks remain fixture-based (`storage/app/playback/{id}/tracks.json`).
+
+## Final remaining-work audit (2026-12-10)
+- **Classification:** Research Prototype — not production-ready. Production gates remain: release-candidate browser UAT, production token/environment configuration, queue supervision, storage linking/capacity, backup/restore rehearsal, monitoring/alerting, log retention, rollback, and institutional approval.
+- **Missing files:** dev assets 4 and 5 require operator re-upload before new analysis. The system now blocks create/edit/retry analysis paths for missing physical files instead of dispatching doomed work.
+- **Head pose:** MediaPipe initialized fast locally but detected 0 faces on 20 sampled representative classroom frames; treat MediaPipe head pose as unvalidated on this footage. No accuracy/precision/recall/F1 claimed.
+- **Live cameras:** EZVIZ compatibility remains unverified without device/credentials. No completed live webcam session is claimed by the final audit.
+- **Research data:** real-participant evaluation remains BLOCKED pending approved consent, labeled data, and ground truth. Synthetic results must not be presented as participant results.
+- **Testing:** full Laravel suite passes (266) on current HEAD plus the audit change set. Python evidence is batched (224 change-set scope); a monolithic `pytest` completion is not claimed on this CPU-only host. Loose repository-root debug scripts retain pre-existing Ruff debt outside the AI-service CI scope.
+- **Security:** production deployments must set a strong non-default AI-service token and `environment=production` (both APIs fail closed otherwise). The development sentinel is local-only.
 

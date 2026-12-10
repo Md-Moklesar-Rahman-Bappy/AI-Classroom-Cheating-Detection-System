@@ -59,6 +59,7 @@ class VideoAssetController extends Controller
             'stored_filename' => $stored,
             'mime_type' => $mime,
             'size_bytes' => $file->getSize(),
+            'checksum_sha256' => hash_file('sha256', $file->getRealPath()) ?: null,
             'validation_status' => 'valid',
             'uploaded_by' => auth()->id(),
         ]);

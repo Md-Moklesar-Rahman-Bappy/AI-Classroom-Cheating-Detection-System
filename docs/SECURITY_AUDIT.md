@@ -38,3 +38,12 @@
 - `yolo11n.pt` checksum verified (`benchmark_manifest.json`).
 - Model weights not in Git (`.gitignore` covers `*.pt`).
 - No unsafe loading patterns found.
+
+## Addendum — 2026-12-10 remaining-work audit
+
+- **Fixed:** the AI-service recorded-jobs API defined a Bearer-token helper but did not wire it to any route. All seven recorded-job endpoints now depend on `require_token`.
+- **Hardened:** live API auth and recorded-jobs auth fail closed in `production` when the configured token is missing or still the development sentinel (HTTP 503). Development may use the sentinel locally only.
+- **Regression coverage:** `ai-service/tests/test_jobs_auth.py` (4 tests) covers configured-token enforcement on recorded endpoints, wrong-token rejection, correct-token access, development-sentinel behavior, and production fail-closed behavior for live APIs.
+- **Production requirement:** set a strong non-default `AI_SERVICE_TOKEN` and `environment=production` on the AI service, and the matching token on Laravel. The committed/default sentinel is not a secret and must never protect a deployed service.
+- **Evidence/media boundary:** videos, evidence, datasets, and model weights remain outside Git. The final commit for this audit must be staged by explicit paths and secret-scanned; concurrent-session files are excluded.
+- **Residual risk:** no penetration test, production network review, EZVIZ device verification, or real-participant privacy review was performed in this pass. Status remains Research Prototype, not production-ready.

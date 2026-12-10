@@ -24,7 +24,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.behaviors.config import BehaviorConfig
 from app.behaviors.engine import TemporalEventEngine
-from app.orientation.factory import build_orientation_estimator
 from app.orientation.geometric import GeometricOrientationEstimator
 from app.orientation.hybrid import HybridHeadPoseEstimator
 from app.orientation.mediapipe_headpose import MediaPipeHeadPoseEstimator
@@ -106,7 +105,7 @@ def validate_scenario(name, estimator_type, num_frames=60, faces_per_frame=None)
 
         # Simulate detection
         tracker._current_frame = i
-        tracks = tracker.update([det(100, 100)])
+        tracker.update([det(100, 100)])
         active = tracker.get_active_tracks()
 
         if not active:

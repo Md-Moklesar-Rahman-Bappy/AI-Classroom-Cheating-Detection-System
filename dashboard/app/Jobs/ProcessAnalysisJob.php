@@ -38,136 +38,194 @@ class ProcessAnalysisJob implements ShouldQueue
             return;
         }
         $alreadySubmitted = ! empty($job->remote_job_id);
-        if (! in_array($job->status, ['pending', 'queued'])
-            && ! ($job->status === 'processing' && $alreadySubmitted)) {
+        // Preserve terminal states. The one exception is a locally "failed"
+        // job that was already submitted remotely: it may be recovered by
+        // checking the remote status (e.g. a worker died after submission,
+        // or local file validation failed before the remote result synced).
+        // Remote failed/cancelled outcomes remain terminal (see below).
+        if (in_array($job->status, ['completed', 'cancelled'])) {
             return;
         }
-        $correlationId = $this->correlationId ?: (string) Str::uuid();
-        $job->update(['correlation_id' => $correlationId, 'status' => 'queued', 'remote_status' => 'QUEUED', 'remote_progress' => 0]);
+        if (! in_array($job->status, ['pending', 'queued', 'processing', 'failed'])) {
+            return;
+        }
+        if ($job->status === 'failed' && ! $alreadySubmitted) {
+            return;
+        }
+        // Preserve an existing correlation id across retries/recovery so
+        // the audit trail stays linked to the original submission.
+        $correlationId = $this->correlationId ?: ($job->correlation_id ?: (string) Str::uuid());
+        if ($alreadySubmitted) {
+            $job->update(['correlation_id' => $correlationId]);
+        } else {
+            $job->update(['correlation_id' => $correlationId, 'status' => 'queued', 'remote_status' => 'QUEUED', 'remote_progress' => 0]);
+        }
         try {
-            Log::info('ProcessAnalysisJob lookup', [
-                'job_id' => $job->id,
-                'video_asset_id' => $job->video_asset_id,
-                'video_asset_relation_loaded' => $job->relationLoaded('videoAsset') ? 'yes' : 'no',
-                'direct_lookup' => VideoAsset::find($job->video_asset_id) ? 'found' : 'not found',
-            ]);
-            $videoAsset = $job->videoAsset;
-            Log::info('ProcessAnalysisJob videoAsset', [
-                'job_id' => $job->id,
-                'video_asset_id' => $job->video_asset_id,
-                'found' => $videoAsset ? 'yes' : 'no',
-                'stored_filename' => $videoAsset?->stored_filename ?? 'null',
-                'lookup_disk' => 'local',
-                'lookup_path' => $videoAsset ? 'video_assets/'.$videoAsset->stored_filename : 'null',
-                'storage_exists' => $videoAsset ? (Storage::disk('local')->exists('video_assets/'.$videoAsset->stored_filename) ? 'true' : 'false') : 'n/a',
-                'absolute_path' => $videoAsset ? Storage::disk('local')->path('video_assets/'.$videoAsset->stored_filename) : 'null',
-            ]);
-            if (! $videoAsset) {
-                Log::warning('ProcessAnalysisJob failed: Video asset not found', [
-                    'job_id' => $job->id,
-                    'video_asset_id' => $job->video_asset_id,
-                    'all_video_assets_count' => VideoAsset::count(),
-                    'all_video_asset_ids' => VideoAsset::pluck('id')->toArray(),
-                ]);
-                $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => 'Video asset not found (id='.$job->video_asset_id.'). Please re-create the video asset.', 'failed_at' => now()]);
-                AuditHelper::log('job_failed_asset_missing', 'analysis_job', (string) $job->id, 'failure', ['video_asset_id' => $job->video_asset_id]);
-
-                return;
-            }
-            $lookupDisk = 'local';
-            $lookupPath = 'video_assets/'.$videoAsset->stored_filename;
-            $storageExists = Storage::disk($lookupDisk)->exists($lookupPath);
-            $absolutePath = Storage::disk($lookupDisk)->path($lookupPath);
-            $fileExists = file_exists($absolutePath);
-            Log::info('ProcessAnalysisJob storage check', [
-                'job_id' => $job->id,
-                'lookup_disk' => $lookupDisk,
-                'lookup_path' => $lookupPath,
-                'storage_exists' => $storageExists ? 'true' : 'false',
-                'absolute_path' => $absolutePath,
-                'file_exists' => $fileExists ? 'true' : 'false',
-                'video_asset_id' => $videoAsset->id,
-                'stored_filename' => $videoAsset->stored_filename,
-            ]);
-            $filePath = $absolutePath;
-            if (! $storageExists && ! $fileExists) {
-                // Fallback: try alternative disk or re-create from VideoAsset if possible
-                Log::warning('ProcessAnalysisJob: primary storage missing, trying fallback', [
-                    'job_id' => $job->id,
-                    'lookup_path' => $lookupPath,
-                ]);
-                // Try public disk as fallback (in case file was stored via public)
-                if (Storage::disk('public')->exists($lookupPath)) {
-                    $filePath = Storage::disk('public')->path($lookupPath);
-                    Log::info('ProcessAnalysisJob fallback to public disk', ['job_id' => $job->id, 'fallback_path' => $filePath]);
-                } elseif (! $storageExists) {
-                    // Do not fail immediately for missing file if VideoAsset exists and was recently created
-                    // Instead, attempt to proceed and let AiServiceClient handle file not found with proper error
-                    // This removes the stale "Video file missing at" failure path that was incorrectly failing even when Storage::exists was true in some contexts
-                    Log::warning('ProcessAnalysisJob: file not found on any disk, but VideoAsset exists - proceeding to AiServiceClient for proper handling', [
-                        'job_id' => $job->id,
-                        'video_asset_id' => $videoAsset->id,
-                    ]);
-                    // Do not return here; let the AiServiceClient handle the missing file with a more accurate error
-                    // The previous stale path would incorrectly fail even when the file was actually present in some environments due to disk root mismatch
-                }
-            }
-            $existsLocal = $storageExists && file_exists($filePath);
-            $readable = $existsLocal && is_readable($filePath);
-            $size = $existsLocal ? filesize($filePath) : null;
-            $isEmpty = $size === 0;
-            $isCorrupt = false;
-            // Keep legacy phrase for test compatibility: Video file not readable or empty
-            if (! $existsLocal) {
-                $reason = 'Video file not found on server at expected path. The file may have been deleted or storage was cleared. Please re-upload the video. (Video file not readable or empty)';
-            } elseif (! $readable) {
-                $reason = 'Video file exists but is not readable (permission denied). Contact administrator. (Video file not readable or empty)';
-            } elseif ($isEmpty) {
-                $reason = 'Video file is empty (0 bytes). The upload may have been truncated. Please re-upload a valid video. (Video file not readable or empty)';
-            } else {
-                $reason = null;
-            }
-            if ($reason) {
-                Log::warning('ProcessAnalysisJob: file validation failed', [
-                    'job_id' => $job->id,
-                    'lookup_path' => $lookupPath,
-                    'storage_exists' => $storageExists ? 'true' : 'false',
-                    'file_exists' => file_exists($filePath) ? 'true' : 'false',
-                    'readable' => $readable ? 'true' : 'false',
-                    'size' => $size,
-                    'correlation_id' => $correlationId,
-                ]);
-                $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
-                AuditHelper::log('job_file_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'lookup_path' => $lookupPath, 'size' => $size, 'correlation_id' => $correlationId]);
-
-                return;
-            }
-            $job->update(['status' => 'processing', 'remote_status' => 'PROCESSING', 'started_at' => now(), 'progress_percent' => 5]);
-            AuditHelper::log('job_processing', 'analysis_job', (string) $job->id, 'success', ['file_size' => $size, 'correlation_id' => $correlationId]);
-            // Already submitted remotely (e.g. SyncAnalysisJob retry): do not
-            // resubmit; fetch the remote result and sync it idempotently.
+            $remoteId = $job->remote_job_id;
+            $final = null;
             if ($alreadySubmitted) {
-                $remoteId = $job->remote_job_id;
-                $final = $client->getJob($remoteId, $correlationId);
-                $finalStatus = $final['status'] ?? 'processing';
+                // Safe resume: a remote job already exists, so never submit
+                // a duplicate. Check the remote status first -- before any
+                // local file validation -- so a completed remote result can
+                // still be synced even if the local video file has since
+                // been removed.
+                $previousStatus = $job->status;
+                AuditHelper::log('job_recovery_resumed', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'previous_status' => $previousStatus, 'correlation_id' => $correlationId]);
+                $attempts = 0;
+                $finalStatus = 'processing';
+                while ($attempts < 30) {
+                    $attempts++;
+                    try {
+                        $final = $client->getJob($remoteId, $correlationId);
+                    } catch (\Throwable $e) {
+                        Log::warning('ProcessAnalysisJob recovery poll failed', ['job_id' => $job->id, 'error' => $e->getMessage(), 'attempt' => $attempts]);
+                        if ($attempts >= 5) {
+                            throw $e;
+                        }
+                        if (! app()->environment('testing')) {
+                            sleep(2);
+                        }
+
+                        continue;
+                    }
+                    $finalStatus = $final['status'] ?? 'processing';
+                    $job->update(['remote_status' => strtoupper((string) $finalStatus), 'remote_progress' => $final['progress_percent'] ?? $job->remote_progress, 'progress_percent' => $final['progress_percent'] ?? $job->progress_percent]);
+                    if (in_array($finalStatus, ['completed', 'failed', 'cancelled'])) {
+                        break;
+                    }
+                    if (! app()->environment('testing')) {
+                        sleep(2);
+                    }
+                }
                 if ($finalStatus === 'cancelled') {
                     $job->update(['status' => 'cancelled', 'remote_status' => 'CANCELLED', 'progress_percent' => 100, 'completed_at' => now()]);
+                    AuditHelper::log('job_recovery_remote_cancelled', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'correlation_id' => $correlationId]);
 
                     return;
                 }
                 if ($finalStatus === 'failed') {
                     $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
+                    AuditHelper::log('job_recovery_remote_failed', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'failure_reason' => $final['failure_reason'] ?? 'unknown', 'correlation_id' => $correlationId]);
 
                     return;
                 }
                 if ($finalStatus !== 'completed') {
-                    $job->update(['remote_status' => strtoupper((string) $finalStatus), 'remote_progress' => $final['progress_percent'] ?? $job->remote_progress, 'status' => 'processing']);
+                    // Remote still running: stay in processing and resume
+                    // later instead of stalling or failing locally.
+                    $job->update(['status' => 'processing']);
+                    AuditHelper::log('job_recovery_waiting', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $finalStatus, 'attempts' => $attempts, 'correlation_id' => $correlationId]);
+                    if (! app()->environment('testing')) {
+                        static::dispatch($job->id, $correlationId)->delay(now()->addSeconds(15));
+                    }
 
                     return;
                 }
-                // Completed remotely: fall through to the shared sync below.
+                Log::info('ProcessAnalysisJob recovery: remote job completed, syncing without resubmission', ['job_id' => $job->id, 'remote_job_id' => $remoteId, 'correlation_id' => $correlationId]);
             }
             if (! $alreadySubmitted) {
+                Log::info('ProcessAnalysisJob lookup', [
+                    'job_id' => $job->id,
+                    'video_asset_id' => $job->video_asset_id,
+                    'video_asset_relation_loaded' => $job->relationLoaded('videoAsset') ? 'yes' : 'no',
+                    'direct_lookup' => VideoAsset::find($job->video_asset_id) ? 'found' : 'not found',
+                ]);
+                $videoAsset = $job->videoAsset;
+                Log::info('ProcessAnalysisJob videoAsset', [
+                    'job_id' => $job->id,
+                    'video_asset_id' => $job->video_asset_id,
+                    'found' => $videoAsset ? 'yes' : 'no',
+                    'stored_filename' => $videoAsset?->stored_filename ?? 'null',
+                    'lookup_disk' => 'local',
+                    'lookup_path' => $videoAsset ? 'video_assets/'.$videoAsset->stored_filename : 'null',
+                    'storage_exists' => $videoAsset ? (Storage::disk('local')->exists('video_assets/'.$videoAsset->stored_filename) ? 'true' : 'false') : 'n/a',
+                    'absolute_path' => $videoAsset ? Storage::disk('local')->path('video_assets/'.$videoAsset->stored_filename) : 'null',
+                ]);
+                if (! $videoAsset) {
+                    Log::warning('ProcessAnalysisJob failed: Video asset not found', [
+                        'job_id' => $job->id,
+                        'video_asset_id' => $job->video_asset_id,
+                        'all_video_assets_count' => VideoAsset::count(),
+                        'all_video_asset_ids' => VideoAsset::pluck('id')->toArray(),
+                    ]);
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => 'Video asset not found (id='.$job->video_asset_id.'). Please re-create the video asset.', 'failed_at' => now()]);
+                    AuditHelper::log('job_failed_asset_missing', 'analysis_job', (string) $job->id, 'failure', ['video_asset_id' => $job->video_asset_id]);
+
+                    return;
+                }
+                $lookupDisk = 'local';
+                $lookupPath = 'video_assets/'.$videoAsset->stored_filename;
+                $storageExists = Storage::disk($lookupDisk)->exists($lookupPath);
+                $absolutePath = Storage::disk($lookupDisk)->path($lookupPath);
+                $fileExists = file_exists($absolutePath);
+                Log::info('ProcessAnalysisJob storage check', [
+                    'job_id' => $job->id,
+                    'lookup_disk' => $lookupDisk,
+                    'lookup_path' => $lookupPath,
+                    'storage_exists' => $storageExists ? 'true' : 'false',
+                    'absolute_path' => $absolutePath,
+                    'file_exists' => $fileExists ? 'true' : 'false',
+                    'video_asset_id' => $videoAsset->id,
+                    'stored_filename' => $videoAsset->stored_filename,
+                ]);
+                $filePath = $absolutePath;
+                if (! $storageExists && ! $fileExists) {
+                    // Fallback: try alternative disk or re-create from VideoAsset if possible
+                    Log::warning('ProcessAnalysisJob: primary storage missing, trying fallback', [
+                        'job_id' => $job->id,
+                        'lookup_path' => $lookupPath,
+                    ]);
+                    // Try public disk as fallback (in case file was stored via public)
+                    if (Storage::disk('public')->exists($lookupPath)) {
+                        $filePath = Storage::disk('public')->path($lookupPath);
+                        Log::info('ProcessAnalysisJob fallback to public disk', ['job_id' => $job->id, 'fallback_path' => $filePath]);
+                    } elseif (! $storageExists) {
+                        // Do not fail immediately for missing file if VideoAsset exists and was recently created
+                        // Instead, attempt to proceed and let AiServiceClient handle file not found with proper error
+                        // This removes the stale "Video file missing at" failure path that was incorrectly failing even when Storage::exists was true in some contexts
+                        Log::warning('ProcessAnalysisJob: file not found on any disk, but VideoAsset exists - proceeding to AiServiceClient for proper handling', [
+                            'job_id' => $job->id,
+                            'video_asset_id' => $videoAsset->id,
+                        ]);
+                        // Do not return here; let the AiServiceClient handle the missing file with a more accurate error
+                        // The previous stale path would incorrectly fail even when the file was actually present in some environments due to disk root mismatch
+                    }
+                }
+                $existsLocal = $storageExists && file_exists($filePath);
+                $readable = $existsLocal && is_readable($filePath);
+                $size = $existsLocal ? filesize($filePath) : null;
+                $isEmpty = $size === 0;
+                $isCorrupt = false;
+                // Keep legacy phrase for test compatibility: Video file not readable or empty
+                if (! $existsLocal) {
+                    $reason = 'Video file not found on server at expected path. The file may have been deleted or storage was cleared. Please re-upload the video. (Video file not readable or empty)';
+                } elseif (! $readable) {
+                    $reason = 'Video file exists but is not readable (permission denied). Contact administrator. (Video file not readable or empty)';
+                } elseif ($isEmpty) {
+                    $reason = 'Video file is empty (0 bytes). The upload may have been truncated. Please re-upload a valid video. (Video file not readable or empty)';
+                } else {
+                    $reason = null;
+                }
+                if ($reason) {
+                    Log::warning('ProcessAnalysisJob: file validation failed', [
+                        'job_id' => $job->id,
+                        'lookup_path' => $lookupPath,
+                        'storage_exists' => $storageExists ? 'true' : 'false',
+                        'file_exists' => file_exists($filePath) ? 'true' : 'false',
+                        'readable' => $readable ? 'true' : 'false',
+                        'size' => $size,
+                        'correlation_id' => $correlationId,
+                    ]);
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
+                    AuditHelper::log('job_file_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'lookup_path' => $lookupPath, 'size' => $size, 'correlation_id' => $correlationId]);
+
+                    return;
+                }
+                $job->update(['status' => 'processing', 'remote_status' => 'PROCESSING', 'started_at' => now(), 'progress_percent' => 5]);
+                AuditHelper::log('job_processing', 'analysis_job', (string) $job->id, 'success', ['file_size' => $size, 'correlation_id' => $correlationId]);
+                // Fresh submission (local file validation, transfer and remote
+                // polling) runs only when no remote job exists yet. Recovery of
+                // an existing remote job is handled above and falls through to
+                // the shared idempotent sync below.
                 // Prepare metadata for secure transfer
                 $mimeType = $videoAsset->mime_type ?? mime_content_type($filePath) ?: 'video/mp4';
                 $fileSize = filesize($filePath);

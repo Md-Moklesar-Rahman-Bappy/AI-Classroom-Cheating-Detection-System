@@ -1,4 +1,5 @@
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import cv2
@@ -34,7 +35,6 @@ _service: RecordedAnalysisService | None = None
 _start_time = time.time()
 
 
-@app.on_event("startup")
 def startup():
     global _detector, _service
     try:
@@ -117,6 +117,15 @@ def startup():
             logger.warning("Detector not loaded, job service disabled")
     except Exception as e:
         logger.error(f"Failed to init job service: {e}")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup()
+    yield
+
+
+app.router.lifespan_context = lifespan
 
 
 @app.get("/")

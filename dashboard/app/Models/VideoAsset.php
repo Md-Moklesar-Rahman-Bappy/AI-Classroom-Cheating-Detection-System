@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Storage;
 
 class VideoAsset extends Model
 {
@@ -35,5 +36,48 @@ class VideoAsset extends Model
             get: fn () => $this->analysisJobs()->count(),
             set: fn ($value) => null,
         );
+    }
+
+    /**
+     * Relative path of the physical file on the local (private) disk.
+     */
+    public function physicalPath(): string
+    {
+        return 'video_assets/'.$this->stored_filename;
+    }
+
+    /**
+     * True only when the physical file exists on the local disk, is
+     * readable and is non-empty. A database record whose file is missing
+     * (or empty) must not be treated as analyzable.
+     */
+    public function hasPhysicalFile(): bool
+    {
+        try {
+            $disk = Storage::disk('local');
+
+            return $this->stored_filename
+                && $disk->exists($this->physicalPath())
+                && $disk->size($this->physicalPath()) > 0;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    public function isMissingPhysicalFile(): bool
+    {
+        return ! $this->hasPhysicalFile();
+    }
+
+    /**
+     * Human-readable explanation with re-upload instructions for records
+     * whose physical file is missing or empty.
+     */
+    public function missingFileReason(): string
+    {
+        return 'Physical video file is missing or empty on the server (expected: '
+            .$this->physicalPath()
+            .'). This video cannot be analyzed. Please re-upload the video file '
+            .'from Video Assets > Upload Video, then create a new analysis job.';
     }
 }

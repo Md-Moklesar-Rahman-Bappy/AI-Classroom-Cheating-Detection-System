@@ -26,9 +26,19 @@ def set_service(svc) -> None:
 
 
 def _require_token(token: str | None = None):
-    if settings.ai_service_token and settings.ai_service_token != "dev-token-change-me":
-        if token != f"Bearer {settings.ai_service_token}":
-            raise HTTPException(status_code=401, detail="Authentication required")
+    configured = settings.ai_service_token
+    if not configured or configured == "dev-token-change-me":
+        # Dev sentinel disables enforcement locally, but fail closed in
+        # production: never serve job APIs with a default/missing token.
+        if settings.environment == "production":
+            raise HTTPException(status_code=503, detail="AI service token is not configured")
+        return
+    if token != f"Bearer {configured}":
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+
+def require_token(request: Request):
+    _require_token(request.headers.get("Authorization"))
 
 
 @router.post("/jobs/recorded")
@@ -44,6 +54,7 @@ async def create_recorded_job(
     correlation_id: str = Form(None),
     dashboard_job_id: str = Form(None),
     service=Depends(get_service),
+    auth=Depends(require_token),
 ):
     # Correlation ID from header or form
     corr = request.headers.get("X-Correlation-Id") or correlation_id or str(uuid.uuid4())
@@ -155,7 +166,7 @@ async def create_recorded_job(
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str, service=Depends(get_service)):
+def get_job(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     try:
         uuid.UUID(job_id)
     except ValueError:
@@ -178,7 +189,7 @@ def get_job(job_id: str, service=Depends(get_service)):
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: str, service=Depends(get_service)):
+def cancel_job(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -192,7 +203,7 @@ def cancel_job(job_id: str, service=Depends(get_service)):
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: str, service=Depends(get_service)):
+def retry_job(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -209,7 +220,7 @@ def retry_job(job_id: str, service=Depends(get_service)):
 
 
 @router.get("/jobs/{job_id}/events")
-def get_events(job_id: str, service=Depends(get_service)):
+def get_events(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -345,7 +356,7 @@ def get_events(job_id: str, service=Depends(get_service)):
 
 
 @router.get("/jobs/{job_id}/evidence")
-def get_evidence(job_id: str, service=Depends(get_service)):
+def get_evidence(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -392,7 +403,7 @@ def get_evidence(job_id: str, service=Depends(get_service)):
 
 
 @router.get("/jobs/{job_id}/metrics")
-def get_metrics(job_id: str, service=Depends(get_service)):
+def get_metrics(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")

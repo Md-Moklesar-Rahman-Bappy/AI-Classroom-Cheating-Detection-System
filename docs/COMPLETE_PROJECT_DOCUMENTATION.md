@@ -44,3 +44,16 @@ Consolidates the AI corrective pass (commit `484037b`: seat-departure/B4 separat
 - **Responsive**: browser-validated at 320–1920px (9 pages × 9 viewports, 0 overflow, 0 console errors) after fixing dashboard `col-6` status cards and help glossary/support-link overflow.
 - **Docs**: `docs/FULL_DASHBOARD_UX_FUNCTIONAL_AUDIT.md`, `docs/HELP_SITEMAP_DESIGN.md`, `docs/RESPONSIVE_UI_VALIDATION.md`, `docs/TABLE_BUTTON_AUDIT.md`, `docs/TRASH_RESTRICTION_EXPLANATION.md`, `docs/TRASH_RESTORE_VALIDATION.md`, `docs/FINAL_DASHBOARD_QA_REPORT.md`. Exact test/build counts are recorded in the QA report (not duplicated here to avoid drift).
 
+## Final Remaining-Work Audit (2026-12-10)
+
+Classification: **Research Prototype — not production-ready.** Full evidence: `docs/FINAL_REMAINING_WORK_AUDIT.md`.
+
+- **VideoAsset integrity:** dev assets 4 and 5 claim `valid` but physical files are missing; preserved (not fabricated/deleted) and blocked from new analysis/edit/retry with re-upload guidance. New uploads record SHA-256 checksums.
+- **Recorded runtime:** local AnalysisJob 19 completed end-to-end at 8.55 FPS (2 S3 events, 2 low-priority incidents, 4 checksum-verified evidence items, metrics persisted). Simulated worker interruption resumed the same remote job with no duplicates.
+- **Remote recovery:** already-submitted jobs resume polling/sync before local-file validation, preserve correlation IDs/terminal states, and never resubmit completed remote work.
+- **Security:** all recorded-jobs AI endpoints now enforce Bearer auth; recorded/live APIs fail closed in production without a real token.
+- **Reports:** genuine PDF verified by MIME type and `%PDF-` signature test; HTML fallback is never labelled PDF.
+- **MediaPipe/research:** 0 faces on 20 sampled classroom frames — MediaPipe unvalidated on this footage, hybrid fallback required, no accuracy claimed. Real-data evaluation remains BLOCKED; no fabricated metrics.
+- **Verification:** Laravel **266 passed (1061 assertions)** on current HEAD plus this change set; Python **224 passed** in change-set scope (batched; monolithic not claimed); Ruff/Black/Pint/Composer/PHP/Vite/routes/migrations/health pass.
+- **Open production gates:** release-candidate browser UAT, EZVIZ hardware verification, approved labeled participant evaluation, production token/supervision/backup/monitoring configuration, and institutional approval.
+

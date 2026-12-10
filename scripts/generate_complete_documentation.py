@@ -8,11 +8,10 @@ Output: AI_Classroom_Cheating_Detection_System_Complete_Documentation.docx
 """
 
 from docx import Document
-from docx.shared import Inches, Pt, RGBColor
-from docx.enum.text import WD_BREAK, WD_ALIGN_PARAGRAPH
-from docx.enum.section import WD_SECTION
-from docx.oxml.ns import qn
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
 
 
 def set_cell_shading(cell, fill_color):
@@ -219,9 +218,9 @@ def add_cover(doc):
             "Repository",
             "https://github.com/Md-Moklesar-Rahman-Bappy/AI-Classroom-Cheating-Detection-System.git",
         ),
-        ("Document Version", "1.1 (post-UI/UX modernization)"),
-        ("Repository Commit", "e76a968 — updated 2026-08-31 (see git log)"),
-        ("Prepared", "2026-08-31"),
+        ("Document Version", "1.2 (final remaining-work audit)"),
+        ("Repository Commit", "See git log — final remaining-work audit 2026-12-10"),
+        ("Prepared", "2026-12-10 (originally 2026-08-31)"),
         ("Status", "Research prototype — not production-ready (see RELEASE_CHECKLIST)"),
         (
             "Document Type",
@@ -265,7 +264,7 @@ def main():
         footer = section.footer
         footer.is_linked_to_previous = False
         fp = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
-        fp.text = "Commit e76a968 — Research prototype — Design System V3 — 2026-08-31"
+        fp.text = "Research prototype — Final remaining-work audit — 2026-12-10"
         fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
         for run in fp.runs:
             run.font.size = Pt(7)
@@ -1890,6 +1889,27 @@ def main():
         doc,
         "See DATA_PLAN.md, THREAT_MODEL.md, MODEL_BASELINE.md, BENCHMARKING.md, and repository documentation for full references.",
     )
+
+    add_heading_custom(doc, "286. Final Remaining-Work Audit (2026-12-10)", 2)
+    add_para(
+        doc,
+        "Classification: Research Prototype — not production-ready. Release Candidate gates remain open. Full evidence is recorded in docs/FINAL_REMAINING_WORK_AUDIT.md.",
+    )
+    final_audit = [
+        "VideoAsset integrity: pre-existing dev assets 4 and 5 are marked valid but their physical files are missing. They were preserved, not fabricated or deleted. New analysis/edit/retry paths now block missing-file assets with re-upload guidance, and new uploads record SHA-256 checksums.",
+        "Recorded runtime proof: local VideoAsset 6 completed as AnalysisJob 19 at 8.55 FPS with 2 diagnostic S3 events, 2 low-priority incidents, 4 checksum-verified evidence items, and persisted metrics. A simulated worker interruption resumed the same remote job without duplicates.",
+        "Remote recovery: ProcessAnalysisJob now resumes polling/sync for already-submitted remote jobs before local-file validation, preserves correlation IDs, keeps still-processing jobs processing with bounded rescheduling, and preserves terminal states.",
+        "AI-service security: recorded-jobs endpoints now actually require the Bearer token (the helper previously was not wired). Recorded and live APIs fail closed in production when the token is missing or default.",
+        "Reports: PDF download is verified as genuine PDF bytes (application/pdf MIME type and %PDF- signature). HTML fallback, when DomPDF is unavailable, is never labelled as PDF.",
+        "MediaPipe: initialization is fast locally, but 0 faces were detected on 20 sampled representative classroom frames. MediaPipe head pose remains unvalidated on this footage; hybrid fallback remains required. No accuracy is claimed.",
+        "Research evaluation: real-data evaluation remains BLOCKED pending approved consent, labeled participant data, and ground truth. No precision/recall/F1/confusion matrix is fabricated.",
+        "Live/EZVIZ: live API tests pass; EZVIZ compatibility remains unverified without device/credentials and must not be claimed.",
+        "Verification: full Laravel suite passes on current HEAD plus this change set (266 tests, 1061 assertions); targeted recovery/report tests pass (20). Python change-set scope passes 224 tests in batches (220 baseline + 4 auth). Ruff, Black, Pint, Composer, PHP syntax, Vite build, routes, migrations, and AI health checks pass.",
+        "Production gates remaining: clean release-candidate UAT, production token/environment configuration, queue supervision, storage linking/capacity, backup/restore rehearsal, monitoring/alerting, log retention, rollback, and institutional approval for real-participant use.",
+    ]
+    for item in final_audit:
+        p = doc.add_paragraph("• " + item)
+        p.paragraph_format.space_after = Pt(2)
 
     # Save
     output_path = "AI_Classroom_Cheating_Detection_System_Complete_Documentation.docx"

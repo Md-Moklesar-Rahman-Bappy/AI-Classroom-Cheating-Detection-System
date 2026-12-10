@@ -59,6 +59,17 @@ class AnalysisJobController extends Controller
             'model_version_id' => 'required|exists:model_versions,id',
             'video_asset_id' => 'required_if:source_type,recorded_video|nullable|exists:video_assets,id',
         ]);
+        if ($request->source_type === 'recorded_video' && $request->video_asset_id) {
+            $asset = VideoAsset::find($request->video_asset_id);
+            if (! $asset || $asset->isMissingPhysicalFile()) {
+                $reason = $asset
+                    ? $asset->missingFileReason()
+                    : 'Selected video asset no longer exists. Please re-upload the video and select the new asset.';
+                AuditHelper::log('job_edit_validation_failed', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'video_asset_id' => $request->video_asset_id]);
+
+                return back()->withErrors(['video_asset_id' => $reason])->withInput();
+            }
+        }
         $analysisJob->update($request->only(['exam_session_id', 'source_type', 'model_version_id', 'video_asset_id']));
         AuditHelper::log('job_edited', 'analysis_job', (string) $analysisJob->id, 'success', ['changes' => $request->only(['exam_session_id', 'source_type'])]);
         Log::info('Analysis job edited', ['job_id' => $analysisJob->id, 'user_id' => auth()->id()]);
@@ -158,10 +169,11 @@ class AnalysisJobController extends Controller
         try {
             $remote = $client->getJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
             $analysisJob->update(['remote_status' => $remote['status'] ?? null, 'progress_percent' => $remote['progress_percent'] ?? $analysisJob->progress_percent]);
-            // If completed, import events if not already
-            if (($remote['status'] ?? '') === 'completed' && $analysisJob->events()->count() === 0) {
-                $eventsData = $client->getEvents($analysisJob->remote_job_id, $analysisJob->correlation_id);
-                // Import will be handled by ProcessAnalysisJob on next poll, but we can do quick sync
+            // If completed remotely but not synced locally, resume the
+            // idempotent sync job. This also covers partially synced jobs
+            // (some events imported, evidence/metrics not yet synced):
+            // ProcessAnalysisJob deduplicates by remote event/evidence id.
+            if (($remote['status'] ?? '') === 'completed' && $analysisJob->status !== 'completed') {
                 SyncAnalysisJob::dispatch($analysisJob->id);
             }
 
@@ -199,6 +211,17 @@ class AnalysisJobController extends Controller
         $this->authorize('retry', $analysisJob);
         if (! in_array($analysisJob->status, ['failed', 'cancelled'])) {
             return back()->withErrors(['job' => 'Can only retry failed/cancelled']);
+        }
+        if ($analysisJob->source_type === 'recorded_video' && $analysisJob->video_asset_id) {
+            $asset = VideoAsset::find($analysisJob->video_asset_id);
+            if (! $asset || $asset->isMissingPhysicalFile()) {
+                $reason = $asset
+                    ? $asset->missingFileReason()
+                    : 'Video asset no longer exists. Please re-upload the video and create a new analysis job.';
+                AuditHelper::log('job_retry_blocked_missing_file', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'video_asset_id' => $analysisJob->video_asset_id]);
+
+                return back()->withErrors(['job' => 'Cannot retry: '.$reason]);
+            }
         }
         $newJob = AnalysisJob::create([
             'exam_session_id' => $analysisJob->exam_session_id,

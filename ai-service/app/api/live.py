@@ -27,9 +27,14 @@ def set_detector(detector):
 def require_auth(request: Request):
     token = request.headers.get("Authorization")
     expected = settings.ai_service_token
-    if expected and expected != "dev-token-change-me":
-        if token != f"Bearer {expected}":
-            raise HTTPException(status_code=401, detail="Unauthorized")
+    if not expected or expected == "dev-token-change-me":
+        # Dev sentinel disables enforcement locally, but fail closed in
+        # production: never serve live APIs with a default/missing token.
+        if settings.environment == "production":
+            raise HTTPException(status_code=503, detail="AI service token is not configured")
+        return True
+    if token != f"Bearer {expected}":
+        raise HTTPException(status_code=401, detail="Unauthorized")
     return True
 
 

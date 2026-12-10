@@ -1,3 +1,16 @@
+## [0.9.5] - 2026-12-10
+### Fixed (final remaining-work audit)
+- VideoAsset integrity: added exception-safe physical-file helpers with re-upload guidance; analysis-job edit/retry now block missing-file assets (create already failed closed), forms disable missing assets, listings hide analysis actions for missing files, and new uploads record SHA-256 checksums. Pre-existing dev assets 4 and 5 remain preserved but require re-upload; they were not fabricated or deleted.
+- Remote recovery: `ProcessAnalysisJob` now resumes already-submitted remote jobs before local-file validation, polls with bounded rescheduling while processing, preserves correlation IDs and terminal states, and syncs completed remote results idempotently without resubmission. Added `RemoteJobRecoveryTest` (10 tests).
+- AI-service security: wired token authentication to all seven recorded-jobs endpoints (previously defined but never called) and made recorded/live APIs fail closed in production when the token is missing/default. Added `test_jobs_auth.py` (4 tests).
+- Reports: added genuine-PDF regression coverage asserting `application/pdf` MIME type and `%PDF-` signature bytes.
+- Deprecations/lint: migrated Pydantic `Config` to `ConfigDict`/`SettingsConfigDict` and FastAPI startup to lifespan; fixed generator/head-validation script lint errors.
+### Verification (exact, 2026-12-10)
+- Runtime: local AnalysisJob 19 completed end-to-end (16 s processing span, 8.55 FPS, 2 S3 events, 2 low-priority incidents, 4 checksum-verified evidence items, metrics persisted); simulated worker interruption resumed the same remote job with no duplicates.
+- Laravel: **266 passed (1061 assertions)** on current HEAD plus this change set; targeted recovery/report rerun **20 passed**.
+- Python: **224 passed** in this change-set scope in batches (220 baseline + 4 auth); 237 in the dirty worktree including a concurrent session’s MediaPipe tests. Monolithic completion not claimed.
+- Ruff/Black (92 files)/Pint/Composer strict/PHP syntax/Vite build/routes/migrations pass; AI health OK. MediaPipe measured 0 faces on 20 sampled classroom frames (unvalidated on this footage); real-data evaluation remains BLOCKED. Classification: Research Prototype, not production-ready. See `docs/FINAL_REMAINING_WORK_AUDIT.md`.
+
 ## [0.9.4] - 2026-12-10
 ### Fixed (head orientation hotfix)
 - Head ROI estimation: `geometric_head_estimate()` now assigns quality based on person bbox size (medium/high for large boxes, was always low) and supports face bbox refinement for detected faces without pose. Estimates remain `validated=False` (correct: never a detection).

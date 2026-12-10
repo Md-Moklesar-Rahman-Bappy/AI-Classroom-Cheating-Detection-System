@@ -7,6 +7,10 @@
 
 Repeated head turning was not consistently detected as B1/B2 events. Root cause: without MediaPipe `face_landmarker.task` provisioned, the system falls back to Haar cascades (head bbox only, no yaw/pitch) → all observations "uncertain" → temporal rules correctly refuse to guess direction. Hotfix improves geometric estimate quality (size-based), lowers MediaPipe face width threshold (40→24px), and fixes source attribution for MediaPipe faces without pose. **Production B1/B2 detection requires provisioning the MediaPipe model** (`ai-service/models/face_landmarker.task` or `MEDIAPIPE_FACE_MODEL_PATH` env). Details: `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`, `docs/HEAD_ROI_EVALUATION.md`, `docs/HEAD_POSE_RUNTIME_REPORT.md`.
 
+## Final remaining-work audit (2026-12-10)
+
+A full remaining-work audit verified the recorded runtime path end-to-end and fixed the residual defects found: missing-video assets can no longer be sent into new analysis/edit/retry flows (dev assets 4 and 5 are preserved but require re-upload); remote jobs resume polling/sync without duplicate submission after worker interruption; the AI-service recorded-jobs API now actually enforces its Bearer token and fails closed in production when no real token is configured; PDF downloads are verified as genuine PDF bytes; Pydantic/FastAPI deprecations were migrated. Local proof: AnalysisJob 19 completed at 8.55 FPS with 2 diagnostic S3 events, 4 checksum-verified evidence items, and idempotent recovery of the same remote job. MediaPipe measured 0 faces on 20 sampled classroom frames, so head-pose accuracy remains unvalidated and `hybrid-v1` fallback is required. Real-data evaluation remains **blocked**; no precision/recall/F1 is claimed. Classification: **Research Prototype — not production-ready**. Evidence: `docs/FINAL_REMAINING_WORK_AUDIT.md`, `docs/FINAL_PROJECT_STATUS.md`, `docs/RELEASE_CHECKLIST.md`.
+
 ## Final stability update (2026-12-09)
 
 A stability verification pass made the temporal rules timestamp-based
@@ -611,6 +615,8 @@ The project includes:
 
 Verified 2026-12-09 (branch `cleanup/production-readiness`, integration pass):
 `php artisan test` — 231 passed / 0 failed. Python `pytest` — 180 passed (run per-file; a single monolithic run exceeds 15 minutes on this CPU-only host). Ruff and Black clean; Pint clean; `composer validate` valid; `npm run build` passes (Tailwind v4 via `@tailwindcss/vite`; Bootstrap dashboard shell unchanged). Runtime spot-checks against the dev database (authorized data): playback and incident-review pages return HTTP 200; see `CHANGELOG.md` [0.9.1] and `docs/KNOWN_LIMITATIONS.md` for exact results and remaining limitations (e.g. re-upload required before re-analyzing assets whose files were cleared from local storage).
+
+Verified 2026-12-10 (final remaining-work audit): full Laravel suite on current HEAD plus the audit change set — **266 passed (1061 assertions)**; targeted RemoteJobRecovery + ReportsIndex — **20 passed**. Python change-set scope — **224 passed in batches** (220 baseline + 4 new AI-auth tests; monolithic completion not claimed). Ruff/Black (92 files)/Pint/Composer/PHP syntax/Vite build/routes/migrations pass; AI health OK with model loaded. See `docs/FINAL_REMAINING_WORK_AUDIT.md`.
 
 ---
 

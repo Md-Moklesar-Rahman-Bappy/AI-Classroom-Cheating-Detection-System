@@ -95,6 +95,15 @@ test('report view and download are audited and download is an attachment', funct
     $this->assertDatabaseHas('audit_logs', ['action' => 'report_downloaded', 'target_id' => (string) $job->id]);
 });
 
+test('report download returns genuine PDF bytes with correct MIME type', function () {
+    $job = makeReportJob($this, 'completed');
+
+    $download = $this->actingAs($this->admin)->get(route('reports.download', $job));
+    $download->assertStatus(200);
+    expect($download->headers->get('Content-Type'))->toContain('application/pdf');
+    expect(substr($download->getContent(), 0, 5))->toBe('%PDF-');
+});
+
 test('reports index filters by status, source type and search, and values match database', function () {
     $done = makeReportJob($this, 'completed', ['source_type' => 'recorded_video']);
     $failed = makeReportJob($this, 'failed', ['source_type' => 'live_stream', 'failed_at' => now()]);
