@@ -3,6 +3,10 @@
 
 > AI-assisted examination surveillance system designed to detect predefined suspicious examination events using computer vision, object detection, tracking, and behavioral analysis.
 
+## MediaPipe runtime validation (2026-12-10)
+
+The official MediaPipe Face Landmarker model is now provisioned and verified at runtime (Google `mediapipe-models` GCS float16 bundle, SHA-256-pinned, gitignored under `ai-service/models/`; provision with `python -m scripts.provision_mediapipe_model` from `ai-service/`, configure via `MEDIAPIPE_FACE_MODEL_PATH`). Measured on authorized footage: hybrid-v1 face-ROI detection is camera-angle dependent (9.39% of observations on a teacher-facing classroom segment with 1× B2 at 15.01 FPS; 3.5% of sampled native frames across the full wide classroom video showing students' backs; 196/196 frames on a facing-camera close-up at native resolution, vs geometric-v1's 0% detected ROI and no B1/B2/B3). Portrait sources are currently broken by the fixed 640×360 resize (letterbox fix identified as future work). No accuracy is claimed without labeled ground truth. Details: `docs/MEDIAPIPE_RUNTIME_VALIDATION.md`.
+
 ## Head orientation hotfix (2026-12-10)
 
 Repeated head turning was not consistently detected as B1/B2 events. Root cause: without MediaPipe `face_landmarker.task` provisioned, the system falls back to Haar cascades (head bbox only, no yaw/pitch) → all observations "uncertain" → temporal rules correctly refuse to guess direction. Hotfix improves geometric estimate quality (size-based), lowers MediaPipe face width threshold (40→24px), and fixes source attribution for MediaPipe faces without pose. **Production B1/B2 detection requires provisioning the MediaPipe model** (`ai-service/models/face_landmarker.task` or `MEDIAPIPE_FACE_MODEL_PATH` env). Details: `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`, `docs/HEAD_ROI_EVALUATION.md`, `docs/HEAD_POSE_RUNTIME_REPORT.md`.

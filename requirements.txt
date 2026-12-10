@@ -20,7 +20,7 @@ ruff>=0.16.5  # Linting
 black>=25.0.0  # Formatting
 
 # Media and streaming
-mediapipe>=1.0.0  # Pose/orientation analysis
+mediapipe>=1.0.1,<2.0.0  # Face Landmarker head pose (validated on 1.0.1)
 
 # HTTP client (for API communication)
 httpx>=0.28.0  # async HTTP client

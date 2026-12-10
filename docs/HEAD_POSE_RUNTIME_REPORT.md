@@ -1,5 +1,10 @@
 # Head Pose Runtime Report
 
+> Superseded in part by `docs/MEDIAPIPE_RUNTIME_VALIDATION.md` (2026-12-10):
+> the official MediaPipe model is now provisioned and measured on real
+> authorized footage. The synthetic-data sections below remain unit-level
+> evidence only; production runtime numbers live in the newer report.
+
 ## Overview
 
 Runtime validation of head orientation detection after hotfix. Measurements taken with synthetic test data (no real video). Metrics include head ROI detection rate, valid orientation rate, event counts, processing FPS, and latency.

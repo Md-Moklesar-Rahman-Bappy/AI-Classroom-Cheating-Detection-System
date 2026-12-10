@@ -28,11 +28,24 @@ from app.orientation.factory import build_orientation_estimator  # noqa: E402
 from app.tracking.centroid_tracker import SimpleCentroidTracker  # noqa: E402
 
 
+def observations_for(estimator, frame, tracks, ts):
+    """Frame-aware estimators batch per frame; geometric-v1 is per-track only."""
+    if hasattr(estimator, "estimate_for_tracks"):
+        return estimator.estimate_for_tracks(frame, tracks, ts)
+    return [estimator.estimate(tr, ts) for tr in tracks]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--video", required=True)
     parser.add_argument("--frames", type=int, default=300, help="processed frames to sample")
     parser.add_argument("--every", type=int, default=settings.process_every_n_frames)
+    parser.add_argument(
+        "--start-frame",
+        type=int,
+        default=0,
+        help="source frame to seek to before sampling (segment benchmark)",
+    )
     args = parser.parse_args()
 
     cap = cv2.VideoCapture(args.video)
@@ -40,6 +53,8 @@ def main() -> int:
         print(json.dumps({"status": "blocked:video_unopenable"}))
         return 2
     source_fps = cap.get(cv2.CAP_PROP_FPS) or 0
+    if args.start_frame > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, args.start_frame)
 
     detector = UltralyticsDetector(
         model_path=settings.model_path,
@@ -93,7 +108,7 @@ def main() -> int:
         tracker._current_frame = idx
         tracker.update(dets)
         tracks = tracker.get_active_tracks()
-        observations = estimator.estimate_for_tracks(frame, tracks, ts)
+        observations = observations_for(estimator, frame, tracks, ts)
         for o in observations:
             total += 1
             track_ids_seen.add(o.track_id)
@@ -125,6 +140,8 @@ def main() -> int:
         "video": os.path.basename(args.video),
         "source_fps": source_fps,
         "processed_frames_sampled": processed,
+        "start_frame": args.start_frame,
+        "every_n_frames": args.every,
         "method_version": settings.orientation_method_version,
         "mediapipe_available": bool(
             getattr(estimator, "mediapipe_available", False)

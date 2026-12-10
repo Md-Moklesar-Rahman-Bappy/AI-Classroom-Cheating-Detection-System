@@ -25,6 +25,10 @@ __pycache__/
 *.pt
 *.onnx
 *.task
+# MediaPipe Face Landmarker weights are provisioned locally (see
+# ai-service/scripts/provision_mediapipe_model.py), never committed.
+/ai-service/models/*.task
+!/ai-service/models/.gitkeep
 
 
 # Phase 2/3 - generated artifacts

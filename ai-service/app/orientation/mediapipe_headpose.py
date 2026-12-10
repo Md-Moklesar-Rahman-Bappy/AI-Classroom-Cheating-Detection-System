@@ -13,10 +13,13 @@ import os
 import time
 from pathlib import Path
 
+from ..core.logging import get_logger
 from ..tracking.base import Track
 from .base import OrientationEstimator
 from .head_roi import HEAD_SOURCE_DETECTED_FACE, associate_faces, geometric_head_estimate
 from .models import OrientationObservation
+
+logger = get_logger(__name__)
 
 METHOD_VERSION = "mediapipe-headpose-v1"
 
@@ -82,6 +85,7 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
         self._init_error: str | None = None
         self.last_inference_ms: float | None = None
         self._frame_faces: list[dict] | None = None
+        self._detect_error_logged = False
         self._init()
 
     def _init(self) -> None:
@@ -124,11 +128,22 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
             result = self._landmarker.detect(
                 self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
             )
-        except Exception:
+        except Exception as exc:
+            # Never silently swallow a Tasks-API breakage as "no faces":
+            # log once so a version/API regression is visible in service logs.
+            if not self._detect_error_logged:
+                logger.warning(f"MediaPipe FaceLandmarker detect failed: {exc!r}")
+                self._detect_error_logged = True
             return []
         self.last_inference_ms = (time.perf_counter() - start) * 1000.0
         faces = []
-        matrices = getattr(result, "facial_transformation_matrixes", []) or []
+        # mediapipe <=1.0.x spells the result attribute "..._matrixes"; newer
+        # builds may use "..._matrices". Accept both, prefer the installed one.
+        matrices = (
+            getattr(result, "facial_transformation_matrixes", None)
+            or getattr(result, "facial_transformation_matrices", None)
+            or []
+        )
         for idx, landmarks in enumerate(getattr(result, "face_landmarks", []) or []):
             if not landmarks:
                 continue
