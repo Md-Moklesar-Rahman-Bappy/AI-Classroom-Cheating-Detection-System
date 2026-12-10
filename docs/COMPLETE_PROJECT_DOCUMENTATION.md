@@ -37,3 +37,10 @@ Consolidates the AI corrective pass (commit `484037b`: seat-departure/B4 separat
 - Reports sidebar now opens the dedicated Reports Index (GET /reports, reports.index) listing reportable analysis jobs with summary cards, search/filter/pagination; job-scoped Events/Evidence links; report detail gains Print/All Reports. See docs/REPORTS_MODULE_AUDIT.md and docs/REPORTS_DASHBOARD_DESIGN.md.
 - Trash redesigned as a unified, searchable, paginated table with guarded restore (parent/linked/physical-file checks) and restricted permanent deletion (only unlinked rooms/cameras). See docs/TRASH_MODULE_AUDIT.md and docs/TRASH_MANAGEMENT_DESIGN.md.
 
+## Dashboard UX Modernization, Help Site Map & Trash Workflow (2026-12-10)
+- **Help Center**: interactive System Site Map (7 groups, `Route::has` + role/policy-gated links, current-module highlight with `aria-current="page"`, searchable accordion), Glossary, and per-role shortcut cards. Internal/health/playback-stream routes are intentionally unlisted.
+- **Navigation**: sidebar/footer/dropdown hide modules the role cannot open (mirroring route `role:` middleware and VideoAsset/AnalysisJob policies); Incidents entry added; Users entry aligned to the `system_admin` middleware.
+- **Trash**: restore blockers categorised (missing physical file / restore parent first / parent missing / linked records); permanent-deletion eligibility now derived from real live+trashed FK children per type (cascade-safe), executed in a transaction, system-admin-only with typed bulk confirmation; videos/jobs/evidence always retained.
+- **Responsive**: browser-validated at 320–1920px (9 pages × 9 viewports, 0 overflow, 0 console errors) after fixing dashboard `col-6` status cards and help glossary/support-link overflow.
+- **Docs**: `docs/FULL_DASHBOARD_UX_FUNCTIONAL_AUDIT.md`, `docs/HELP_SITEMAP_DESIGN.md`, `docs/RESPONSIVE_UI_VALIDATION.md`, `docs/TABLE_BUTTON_AUDIT.md`, `docs/TRASH_RESTRICTION_EXPLANATION.md`, `docs/TRASH_RESTORE_VALIDATION.md`, `docs/FINAL_DASHBOARD_QA_REPORT.md`. Exact test/build counts are recorded in the QA report (not duplicated here to avoid drift).
+

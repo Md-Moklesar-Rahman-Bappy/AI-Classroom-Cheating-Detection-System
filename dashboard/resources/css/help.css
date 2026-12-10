@@ -152,6 +152,26 @@
     margin-bottom: 32px;
 }
 
+.help-sitemap-link {
+    display: block;
+    height: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    color: var(--color-text);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.help-sitemap-link:hover { border-color: var(--color-primary); color: var(--color-text); }
+.help-sitemap-link.is-current { border-color: var(--color-primary); background: var(--color-primary-soft); }
+.help-sitemap-link:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.help-sitemap-accordion .accordion-button { font-weight: 600; }
+
+#help-support a { overflow-wrap: anywhere; }
+.help-glossary-table { table-layout: fixed; width: 100%; }
+.help-glossary-table th, .help-glossary-table td { overflow-wrap: anywhere; white-space: normal; }
+
 .help-troubleshooting-table td:first-child {
     font-weight: 600;
     white-space: normal;

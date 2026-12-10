@@ -71,8 +71,14 @@
         .focus-ring:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
         @media(max-width:991.98px){.sidebar{transform:translateX(-100%)}.sidebar.show{transform:translateX(0)}.sidebar-close{display:flex}.main{margin-left:0}.content{padding:16px}}
         @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-        code{font-family:JetBrains Mono,monospace;font-size:12px}
-        .text-mono{font-family:JetBrains Mono,monospace}
+        .main,.content{min-width:0}
+        img,video,canvas,iframe{max-width:100%}
+        .table-responsive{max-width:100%}
+        .pagination{flex-wrap:wrap}
+        .modal-dialog{max-width:calc(100vw - 1rem)}
+        @media(max-width:575.98px){.content{padding:12px}.topbar{padding:0 12px}.card-body{padding:1rem}}
+        code{font-family:JetBrains Mono,monospace;font-size:12px;overflow-wrap:anywhere}
+        .text-mono{font-family:JetBrains Mono,monospace;overflow-wrap:anywhere}
         .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     </style>
     @stack("styles")
@@ -89,37 +95,53 @@
             <button class="sidebar-close" onclick="closeSidebar()" aria-label="Close navigation"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
         </div>
         <div class="sidebar-nav" id="sidebarNav">
+            @php $navUser = Auth::user(); @endphp
             <div class="nav-section">Overview</div>
-            <a class="nav-link {{ request()->routeIs("dashboard") ? "active" : "" }}" href="{{ route("dashboard") }}" onclick="autoCloseSidebar()"><i class="bi bi-speedometer2" aria-hidden="true"></i> <span>Dashboard</span></a>
+            <a class="nav-link {{ request()->routeIs("dashboard") ? "active" : "" }}" href="{{ route("dashboard") }}" @if(request()->routeIs("dashboard")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-speedometer2" aria-hidden="true"></i> <span>Dashboard</span></a>
 
             <div class="nav-section">Exam Management</div>
-            <a class="nav-link {{ request()->routeIs("exam-rooms.*") ? "active" : "" }}" href="{{ route("exam-rooms.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-building" aria-hidden="true"></i> <span>Rooms</span></a>
-            <a class="nav-link {{ request()->routeIs("exam-sessions.*") ? "active" : "" }}" href="{{ route("exam-sessions.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-calendar3" aria-hidden="true"></i> <span>Sessions</span></a>
+            <a class="nav-link {{ request()->routeIs("exam-rooms.*") ? "active" : "" }}" href="{{ route("exam-rooms.index") }}" @if(request()->routeIs("exam-rooms.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-building" aria-hidden="true"></i> <span>Rooms</span></a>
+            <a class="nav-link {{ request()->routeIs("exam-sessions.*") ? "active" : "" }}" href="{{ route("exam-sessions.index") }}" @if(request()->routeIs("exam-sessions.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-calendar3" aria-hidden="true"></i> <span>Sessions</span></a>
 
             <div class="nav-section">Monitoring</div>
-            <a class="nav-link {{ request()->routeIs("live.*") ? "active" : "" }}" href="{{ route("live.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-broadcast" aria-hidden="true"></i> <span>Live Monitoring</span></a>
-            <a class="nav-link {{ request()->routeIs("camera-sources.*") ? "active" : "" }}" href="{{ route("camera-sources.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-camera-video" aria-hidden="true"></i> <span>Cameras</span></a>
-            <a class="nav-link {{ request()->routeIs("video-assets.*") ? "active" : "" }}" href="{{ route("video-assets.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-collection-play" aria-hidden="true"></i> <span>Video Assets</span></a>
-            <a class="nav-link {{ request()->routeIs("analysis-jobs.*") ? "active" : "" }}" href="{{ route("analysis-jobs.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-cpu" aria-hidden="true"></i> <span>Analysis Jobs</span></a>
+            @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']))
+            <a class="nav-link {{ request()->routeIs("live.*") ? "active" : "" }}" href="{{ route("live.index") }}" @if(request()->routeIs("live.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-broadcast" aria-hidden="true"></i> <span>Live Monitoring</span></a>
+            @endif
+            <a class="nav-link {{ request()->routeIs("camera-sources.*") ? "active" : "" }}" href="{{ route("camera-sources.index") }}" @if(request()->routeIs("camera-sources.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-camera-video" aria-hidden="true"></i> <span>Cameras</span></a>
+            @if($navUser && \Illuminate\Support\Facades\Route::has("video-assets.index") && $navUser->can('viewAny', App\Models\VideoAsset::class))
+            <a class="nav-link {{ request()->routeIs("video-assets.*") ? "active" : "" }}" href="{{ route("video-assets.index") }}" @if(request()->routeIs("video-assets.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-collection-play" aria-hidden="true"></i> <span>Video Assets</span></a>
+            @endif
+            @if($navUser && \Illuminate\Support\Facades\Route::has("analysis-jobs.index") && $navUser->can('viewAny', App\Models\AnalysisJob::class))
+            <a class="nav-link {{ request()->routeIs("analysis-jobs.*") ? "active" : "" }}" href="{{ route("analysis-jobs.index") }}" @if(request()->routeIs("analysis-jobs.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-cpu" aria-hidden="true"></i> <span>Analysis Jobs</span></a>
+            @endif
 
             <div class="nav-section">Detection & Review</div>
-            <a class="nav-link {{ request()->routeIs("detection-events.*") ? "active" : "" }}" href="{{ route("detection-events.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-activity" aria-hidden="true"></i> <span>Events</span></a>
-            <a class="nav-link {{ request()->routeIs("evidence.*") ? "active" : "" }}" href="{{ route("evidence.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> <span>Evidence</span></a>
-            <a class="nav-link {{ request()->routeIs("trash.*") ? "active" : "" }}" href="{{ route("trash.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-trash" aria-hidden="true"></i> <span>Trash</span></a>
+            <a class="nav-link {{ request()->routeIs("detection-events.*") ? "active" : "" }}" href="{{ route("detection-events.index") }}" @if(request()->routeIs("detection-events.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-activity" aria-hidden="true"></i> <span>Events</span></a>
+            <a class="nav-link {{ request()->routeIs("incidents.*") ? "active" : "" }}" href="{{ route("incidents.index") }}" @if(request()->routeIs("incidents.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-shield-check" aria-hidden="true"></i> <span>Incidents</span></a>
+            @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']))
+            <a class="nav-link {{ request()->routeIs("evidence.*") ? "active" : "" }}" href="{{ route("evidence.index") }}" @if(request()->routeIs("evidence.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> <span>Evidence</span></a>
+            @endif
+            @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin']))
+            <a class="nav-link {{ request()->routeIs("trash.*") ? "active" : "" }}" href="{{ route("trash.index") }}" @if(request()->routeIs("trash.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-trash" aria-hidden="true"></i> <span>Trash</span></a>
+            @endif
             <a class="nav-link {{ request()->routeIs("detection-events.*") && request()->query("review_status")=="pending" ? "active" : "" }}" href="{{ route("detection-events.index") }}?review_status=pending" onclick="autoCloseSidebar()"><i class="bi bi-eye" aria-hidden="true"></i> <span>Reviews</span> <span class="badge bg-warning text-dark">pending</span></a>
-            <a class="nav-link {{ request()->routeIs("reports.*") ? "active" : "" }}" href="{{ route("reports.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-file-text" aria-hidden="true"></i> <span>Reports</span></a>
+            @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']) && \Illuminate\Support\Facades\Route::has("reports.index"))
+            <a class="nav-link {{ request()->routeIs("reports.*") ? "active" : "" }}" href="{{ route("reports.index") }}" @if(request()->routeIs("reports.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-file-text" aria-hidden="true"></i> <span>Reports</span></a>
+            @endif
 
             <div class="nav-section">Analytics</div>
-            <a class="nav-link {{ request()->routeIs("metrics.*") ? "active" : "" }}" href="{{ route("metrics.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-graph-up" aria-hidden="true"></i> <span>Metrics</span></a>
-            <a class="nav-link {{ request()->routeIs("model-versions.*") ? "active" : "" }}" href="{{ route("model-versions.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-box-seam" aria-hidden="true"></i> <span>Model Versions</span></a>
+            <a class="nav-link {{ request()->routeIs("metrics.*") ? "active" : "" }}" href="{{ route("metrics.index") }}" @if(request()->routeIs("metrics.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-graph-up" aria-hidden="true"></i> <span>Metrics</span></a>
+            <a class="nav-link {{ request()->routeIs("model-versions.*") ? "active" : "" }}" href="{{ route("model-versions.index") }}" @if(request()->routeIs("model-versions.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-box-seam" aria-hidden="true"></i> <span>Model Versions</span></a>
 
             <div class="nav-section">Administration</div>
-            @can("viewAny", App\Models\User::class)
-            <a class="nav-link {{ request()->routeIs("users.*") ? "active" : "" }}" href="{{ route("users.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-people" aria-hidden="true"></i> <span>Users & Roles</span></a>
-            @endcan
-            <a class="nav-link {{ request()->routeIs("audit-logs.*") ? "active" : "" }}" href="{{ route("audit-logs.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-journal-text" aria-hidden="true"></i> <span>Audit Logs</span></a>
-            <a class="nav-link {{ request()->routeIs("settings.*") ? "active" : "" }}" href="{{ route("settings.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-gear" aria-hidden="true"></i> <span>Settings</span></a>
-            <a class="nav-link {{ request()->routeIs("help.*") ? "active" : "" }}" href="{{ route("help.index") }}" onclick="autoCloseSidebar()"><i class="bi bi-question-circle" aria-hidden="true"></i> <span>Help</span></a>
+            @if($navUser && $navUser->hasAnyRole(['system_admin']))
+            <a class="nav-link {{ request()->routeIs("users.*") ? "active" : "" }}" href="{{ route("users.index") }}" @if(request()->routeIs("users.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-people" aria-hidden="true"></i> <span>Users & Roles</span></a>
+            @endif
+            @if($navUser && $navUser->hasAnyRole(['system_admin','auditor','exam_admin']))
+            <a class="nav-link {{ request()->routeIs("audit-logs.*") ? "active" : "" }}" href="{{ route("audit-logs.index") }}" @if(request()->routeIs("audit-logs.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-journal-text" aria-hidden="true"></i> <span>Audit Logs</span></a>
+            @endif
+            <a class="nav-link {{ request()->routeIs("settings.*") ? "active" : "" }}" href="{{ route("settings.index") }}" @if(request()->routeIs("settings.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-gear" aria-hidden="true"></i> <span>Settings</span></a>
+            <a class="nav-link {{ request()->routeIs("help.*") ? "active" : "" }}" href="{{ route("help.index") }}" @if(request()->routeIs("help.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-question-circle" aria-hidden="true"></i> <span>Help</span></a>
         </div>
         <div class="sidebar-footer">
             <div class="user-card mb-2">
@@ -132,7 +154,7 @@
                     <a class="btn btn-sm" href="#" data-bs-toggle="dropdown" aria-label="User menu" style="color:var(--color-sidebar-muted)"><i class="bi bi-three-dots-vertical" aria-hidden="true"></i></a>
                     <ul class="dropdown-menu dropdown-menu-end">
                         <li><a class="dropdown-item" href="{{ route("profile.edit") }}"><i class="bi bi-person me-2" aria-hidden="true"></i>Profile</a></li>
-                        @can("viewAny", App\Models\User::class)<li><a class="dropdown-item" href="{{ route("users.index") }}"><i class="bi bi-people me-2" aria-hidden="true"></i>Users</a></li>@endcan
+                        @if(Auth::check() && Auth::user()->hasAnyRole(['system_admin']))<li><a class="dropdown-item" href="{{ route("users.index") }}"><i class="bi bi-people me-2" aria-hidden="true"></i>Users</a></li>@endif
                         <li><a class="dropdown-item" href="{{ route("settings.index") }}"><i class="bi bi-gear me-2" aria-hidden="true"></i>Settings</a></li>
                         <li><hr class="dropdown-divider"></li>
                         <li><form method="POST" action="{{ route("logout") }}">@csrf<button class="dropdown-item"><i class="bi bi-box-arrow-right me-2" aria-hidden="true"></i>Logout</button></form></li>
@@ -168,7 +190,7 @@
         <footer class="border-top bg-white" style="padding:14px 20px">
             <div class="d-flex flex-column flex-md-row justify-content-between align-items-center gap-2" style="font-size:12px;color:var(--color-text-muted)">
                 <div class="d-flex align-items-center gap-2 flex-wrap"><span class="d-flex align-items-center gap-1"><i class="bi bi-shield-lock text-primary" aria-hidden="true"></i> AI Classroom — Surveillance Platform</span><span class="d-none d-md-inline">•</span><span>v{{ config("app.version","1.1") }}</span><span class="badge bg-light text-dark border" style="font-size:10px">Research Prototype</span></div>
-                <div class="d-flex align-items-center gap-3"><span class="d-none d-lg-inline">AI alerts require human review — not proof of misconduct</span><a href="{{ route("help.index") }}" class="text-decoration-none">Help</a><a href="{{ route("audit-logs.index") }}" class="text-decoration-none">Audit</a><span>© 2026</span></div>
+                <div class="d-flex align-items-center gap-3"><span class="d-none d-lg-inline">AI alerts require human review — not proof of misconduct</span><a href="{{ route("help.index") }}" class="text-decoration-none">Help</a>@if(Auth::check() && Auth::user()->hasAnyRole(['system_admin','auditor','exam_admin']))<a href="{{ route("audit-logs.index") }}" class="text-decoration-none">Audit</a>@endif<span>© 2026</span></div>
             </div>
         </footer>
     </div>

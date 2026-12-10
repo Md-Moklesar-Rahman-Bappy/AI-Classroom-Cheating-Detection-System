@@ -9,6 +9,7 @@ use App\Models\DetectionEvent;
 use App\Models\EventEvidence;
 use App\Models\ExamRoom;
 use App\Models\ExamSession;
+use App\Models\IncidentGroup;
 use App\Models\ModelVersion;
 use App\Models\ReviewDecision;
 use App\Models\User;
@@ -105,6 +106,7 @@ class TrashController extends Controller
             }
             foreach ($query->get() as $record) {
                 $blocker = $this->restoreBlocker($type, $record);
+                $permanentBlocker = $this->permanentBlocker($type, $record);
                 $rows->push([
                     'type' => $type,
                     'label' => $this->labels[$type],
@@ -114,8 +116,11 @@ class TrashController extends Controller
                     'deleted_by' => null,
                     'linked' => $this->linkedSummary($type, $record),
                     'restore_blocker' => $blocker,
+                    'restore_category' => $this->restoreCategory($blocker),
+                    'restore_category_label' => $this->restoreCategoryLabel($blocker),
                     'recoverable' => $blocker === null,
-                    'permanent_blocker' => $this->permanentBlocker($type, $record),
+                    'permanent_blocker' => $permanentBlocker,
+                    'permanent_category' => $this->permanentCategory($type, $record, $permanentBlocker),
                 ]);
             }
         }
@@ -303,17 +308,72 @@ class TrashController extends Controller
 
     private function performForceDelete(string $type, $record): void
     {
-        if ($type === 'EventEvidence') {
+        $evidencePath = $type === 'EventEvidence' ? $record->file_path : null;
+        $recordId = $record->id;
+
+        // Row removal is transactional; the physical evidence file (only
+        // reachable for an eligible leaf record) is removed afterwards so a
+        // failed delete never leaves a dangling file operation half-done.
+        DB::transaction(function () use ($record) {
+            $record->forceDelete();
+        });
+
+        if ($evidencePath) {
             try {
-                $path = $record->file_path;
-                if ($path && Storage::disk('local')->exists($path)) {
-                    Storage::disk('local')->delete($path);
+                if (Storage::disk('local')->exists($evidencePath)) {
+                    Storage::disk('local')->delete($evidencePath);
                 }
             } catch (\Throwable $e) {
-                AuditHelper::log('evidence.file_delete_failed', strtolower($type), (string) $record->id, 'failure', ['error' => $e->getMessage()]);
+                AuditHelper::log('evidence.file_delete_failed', strtolower($type), (string) $recordId, 'failure', ['error' => $e->getMessage()]);
             }
         }
-        $record->forceDelete();
+    }
+
+    private function restoreCategory(?string $blocker): string
+    {
+        if ($blocker === null) {
+            return 'recoverable';
+        }
+        if (str_contains($blocker, 'physical video file is missing')) {
+            return 'missing_file';
+        }
+        if (str_contains($blocker, 'also deleted')) {
+            return 'parent_deleted';
+        }
+        if (str_contains($blocker, 'no longer exists')) {
+            return 'missing_parent';
+        }
+
+        return 'linked_records';
+    }
+
+    private function restoreCategoryLabel(?string $blocker): string
+    {
+        return match ($this->restoreCategory($blocker)) {
+            'recoverable' => 'Recoverable',
+            'missing_file' => 'Missing physical file',
+            'parent_deleted' => 'Restore parent first',
+            'missing_parent' => 'Parent missing',
+            default => 'Linked records',
+        };
+    }
+
+    private function permanentCategory(string $type, $record, ?string $blocker): string
+    {
+        if ($blocker === null) {
+            return 'eligible';
+        }
+        if ($type === 'DetectionEvent' && ReviewDecision::where('detection_event_id', $record->id)->exists()) {
+            return 'protected_audit_history';
+        }
+        if (in_array($type, ['VideoAsset', 'AnalysisJob', 'EventEvidence'], true)) {
+            return 'retention_restricted';
+        }
+        if (str_contains($blocker, 'still has linked') || str_contains($blocker, 'belongs to')) {
+            return 'linked_records';
+        }
+
+        return 'retention_restricted';
     }
 
     private function displayName(string $type, $record): string
@@ -387,7 +447,7 @@ class TrashController extends Controller
             return 'parent record no longer exists';
         }
         if ($parent->trashed()) {
-            return 'parent record is also deleted';
+            return 'parent record is also deleted — restore the parent first';
         }
 
         return null;
@@ -451,10 +511,13 @@ class TrashController extends Controller
     }
 
     /**
-     * Permanent deletion is intentionally narrow: only leaf records with no
-     * linked jobs/sessions may be force-deleted. Everything tied to jobs,
-     * events, evidence, review decisions or audit history (most FKs cascade)
-     * is restricted to preserve referential integrity and historical records.
+     * Permanent deletion is intentionally narrow and evidence-based, not a
+     * blanket type ban. A record is eligible only when no live or trashed
+     * child still references it (most such FKs cascade on delete, so a
+     * force-delete would otherwise silently destroy linked history).
+     * Video assets, analysis jobs and evidence files are always retained:
+     * jobs null/cascade their whole event+evidence+review tree, and
+     * evidence is preserved under the evidence-retention policy.
      */
     private function permanentBlocker(string $type, $record): ?string
     {
@@ -467,12 +530,53 @@ class TrashController extends Controller
                 : null,
             'VideoAsset' => 'video assets with analysis history are retained; permanent deletion is restricted',
             'AnalysisJob' => 'analysis jobs, their events, evidence and review decisions are retained',
-            'DetectionEvent' => 'detection events with evidence or review history are retained',
+            'DetectionEvent' => $this->detectionEventPermanentBlocker($record),
             'EventEvidence' => 'evidence files are retained under evidence-preservation policy',
-            'ExamSession' => 'exam sessions and their linked records are retained',
-            'User' => 'users linked to sessions, jobs or reviews are retained',
-            'ModelVersion' => 'model versions referenced by jobs or events are retained',
+            'ExamSession' => $this->examSessionPermanentBlocker($record),
+            'User' => $this->userPermanentBlocker($record),
+            'ModelVersion' => (AnalysisJob::withTrashed()->where('model_version_id', $record->id)->exists()
+                    || DetectionEvent::withTrashed()->where('model_version_id', $record->id)->exists())
+                ? 'model version still has linked jobs or events'
+                : null,
             default => 'permanent deletion is restricted for this record type',
         };
+    }
+
+    private function detectionEventPermanentBlocker($record): ?string
+    {
+        if (EventEvidence::withTrashed()->where('detection_event_id', $record->id)->exists()) {
+            return 'detection event still has linked evidence';
+        }
+        if (ReviewDecision::where('detection_event_id', $record->id)->exists()) {
+            return 'detection event has review decisions (protected audit history)';
+        }
+        if (! empty($record->incident_group_id)) {
+            return 'detection event belongs to an incident group';
+        }
+
+        return null;
+    }
+
+    private function examSessionPermanentBlocker($record): ?string
+    {
+        $hasLinks = AnalysisJob::withTrashed()->where('exam_session_id', $record->id)->exists()
+            || VideoAsset::withTrashed()->where('exam_session_id', $record->id)->exists()
+            || DetectionEvent::withTrashed()->where('exam_session_id', $record->id)->exists()
+            || CameraSource::withTrashed()->where('exam_session_id', $record->id)->exists()
+            || IncidentGroup::where('exam_session_id', $record->id)->exists();
+
+        return $hasLinks ? 'exam session still has linked records' : null;
+    }
+
+    private function userPermanentBlocker($record): ?string
+    {
+        // created_by / uploaded_by / reviewed_by FKs cascade on user delete,
+        // so any such child (even trashed) makes the user ineligible.
+        $hasLinks = ExamSession::withTrashed()->where('created_by', $record->id)->exists()
+            || AnalysisJob::withTrashed()->where('created_by', $record->id)->exists()
+            || VideoAsset::withTrashed()->where('uploaded_by', $record->id)->exists()
+            || ReviewDecision::where('reviewed_by', $record->id)->exists();
+
+        return $hasLinks ? 'user still has linked sessions, jobs, videos or reviews' : null;
     }
 }

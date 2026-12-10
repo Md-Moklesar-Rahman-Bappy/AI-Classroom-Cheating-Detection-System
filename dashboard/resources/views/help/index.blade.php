@@ -94,13 +94,63 @@
     </section>
 
     <nav class="help-section-nav" aria-label="Help sections">
+        <a href="#help-sitemap">Site Map</a>
         <a href="#help-getting-started">Getting Started</a>
         <a href="#help-feature-guides">Feature Guides</a>
+        <a href="#help-role-shortcuts">Your Role Shortcuts</a>
         <a href="#help-documentation">Documentation</a>
         <a href="#help-faq">FAQ</a>
+        <a href="#help-glossary">Glossary</a>
         <a href="#help-troubleshooting">Troubleshooting</a>
         <a href="#help-support">Support</a>
     </nav>
+
+    <section class="mb-5" data-help-section id="help-sitemap" aria-labelledby="helpSiteMapTitle">
+        <h2 id="helpSiteMapTitle" class="help-section-title">
+            <i class="bi bi-diagram-3 text-primary me-2" aria-hidden="true"></i>
+            System Site Map
+        </h2>
+        <p class="text-muted">
+            Every module you are authorized to open, grouped by purpose. Links you cannot use
+            for your role are hidden. Use the help search above to filter this map by keyword.
+        </p>
+        <div class="accordion help-sitemap-accordion" id="helpSiteMap">
+            @foreach($siteMapGroups as $gIndex => $group)
+                <div class="accordion-item">
+                    <h3 class="accordion-header" id="siteMapHeading{{ $gIndex }}">
+                        <button class="accordion-button {{ ($group['has_current'] || $gIndex === 0) ? '' : 'collapsed' }}" type="button"
+                            data-bs-toggle="collapse" data-bs-target="#siteMapCollapse{{ $gIndex }}"
+                            aria-expanded="{{ ($group['has_current'] || $gIndex === 0) ? 'true' : 'false' }}"
+                            aria-controls="siteMapCollapse{{ $gIndex }}">
+                            <i class="bi {{ $group['icon'] }} me-2" aria-hidden="true"></i>
+                            {{ $group['title'] }}
+                            @if($group['has_current'])<span class="badge bg-primary ms-2">You are here</span>@endif
+                        </button>
+                    </h3>
+                    <div id="siteMapCollapse{{ $gIndex }}" class="accordion-collapse collapse {{ ($group['has_current'] || $gIndex === 0) ? 'show' : '' }}"
+                        aria-labelledby="siteMapHeading{{ $gIndex }}" data-bs-parent="#helpSiteMap">
+                        <div class="accordion-body">
+                            <p class="text-muted small mb-3">{{ $group['description'] }}</p>
+                            <ul class="list-unstyled mb-0 row g-3">
+                                @foreach($group['entries'] as $entry)
+                                    <li class="col-12 col-md-6" data-help-item data-help-title="{{ $entry['label'] }}"
+                                        data-help-keywords="{{ $group['title'] }} {{ $entry['description'] }} {{ $entry['permission'] }}">
+                                        <a href="{{ $entry['url'] }}" class="help-sitemap-link focus-ring {{ $entry['active'] ? 'is-current' : '' }}"
+                                           @if($entry['active']) aria-current="page" @endif>
+                                            <span class="fw-semibold">{{ $entry['label'] }}</span>
+                                            @if($entry['active'])<span class="badge bg-primary">You are here</span>@endif
+                                            <span class="d-block text-muted small">{{ $entry['description'] }}</span>
+                                            <span class="d-block small text-muted"><i class="bi bi-key me-1" aria-hidden="true"></i>{{ $entry['permission'] }}</span>
+                                        </a>
+                                    </li>
+                                @endforeach
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            @endforeach
+        </div>
+    </section>
 
     <div
         id="helpSearchNoResults"
@@ -219,6 +269,25 @@
         </div>
     </section>
 
+    <section class="mb-5" data-help-section id="help-role-shortcuts" aria-labelledby="helpRoleShortcutsTitle">
+        <h2 id="helpRoleShortcutsTitle" class="help-section-title">
+            <i class="bi bi-person-badge text-primary me-2" aria-hidden="true"></i>
+            Your Role Shortcuts
+        </h2>
+        @forelse($roleShortcuts as $shortcut)
+            <div class="card mb-3" data-help-item data-help-title="{{ $shortcut['label'] }} shortcuts" data-help-keywords="role {{ $shortcut['role'] }} permission shortcut task">
+                <div class="card-body">
+                    <h3 class="h6 fw-bold mb-1">{{ $shortcut['label'] }} <span class="text-muted fw-normal">({{ $shortcut['role'] }})</span></h3>
+                    <p class="text-muted mb-0">{{ $shortcut['tasks'] }}</p>
+                </div>
+            </div>
+        @empty
+            <div class="card" data-help-item data-help-title="No role assigned" data-help-keywords="no role permission 403 administrator assign">
+                <div class="card-body text-muted">No role is assigned to this account yet, so only basic verified pages are listed. Ask a system administrator to assign the role for your duties; restricted modules stay hidden until then.</div>
+            </div>
+        @endforelse
+    </section>
+
     <section class="mb-5" data-help-section id="help-documentation" aria-labelledby="helpDocumentationTitle">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <h2 id="helpDocumentationTitle" class="help-section-title mb-0">
@@ -311,6 +380,27 @@
                     </div>
                 </div>
             @endforeach
+        </div>
+    </section>
+
+    <section class="mb-5" data-help-section id="help-glossary" aria-labelledby="helpGlossaryTitle">
+        <h2 id="helpGlossaryTitle" class="help-section-title">
+            <i class="bi bi-bookmark text-primary me-2" aria-hidden="true"></i>
+            Glossary
+        </h2>
+        <div class="table-responsive">
+            <table class="table table-hover align-middle help-glossary-table">
+                <caption class="visually-hidden">System terminology and definitions</caption>
+                <thead class="table-light"><tr><th scope="col">Term</th><th scope="col">Meaning</th></tr></thead>
+                <tbody>
+                    @foreach($glossary as $term)
+                        <tr data-help-item data-help-title="{{ $term['term'] }}" data-help-keywords="{{ $term['keywords'] }}">
+                            <th scope="row">{{ $term['term'] }}</th>
+                            <td>{{ $term['definition'] }}</td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
         </div>
     </section>
 

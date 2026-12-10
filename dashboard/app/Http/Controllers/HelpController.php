@@ -23,15 +23,25 @@ class HelpController extends Controller
         $steps = $this->gettingStartedSteps($modules);
         $faqs = $this->faqs();
         $troubleshooting = $this->troubleshooting();
+        $siteMapGroups = $this->siteMapGroups($user);
+        $glossary = $this->glossary();
+        $roleShortcuts = $this->roleShortcuts($user);
+        $siteMapCount = collect($siteMapGroups)->sum(fn (array $group) => count($group['entries']));
 
         $searchableCount = count($steps)
             + count($guides)
             + count($faqs)
             + count($documents)
             + count($troubleshooting)
+            + $siteMapCount
+            + count($glossary)
+            + (count($roleShortcuts) ?: 1)
             + 2;
 
         return view('help.index', [
+            'siteMapGroups' => $siteMapGroups,
+            'glossary' => $glossary,
+            'roleShortcuts' => $roleShortcuts,
             'steps' => $steps,
             'guides' => $guides,
             'faqs' => $faqs,
@@ -76,6 +86,121 @@ class HelpController extends Controller
             'helpCssReady' => $this->viteEntryReady('resources/css/help.css'),
             'helpJsReady' => $this->viteEntryReady('resources/js/help.js'),
         ]);
+    }
+
+    /**
+     * Interactive system site map: only named routes that exist
+     * (Route::has) and that the signed-in user is authorized for are
+     * rendered as links. Internal/API/debug routes are never listed.
+     */
+    private function siteMapGroups(User $user): array
+    {
+        $entry = function (string $route, string $label, string $description, string $permission, bool $allowed) {
+            $url = ($allowed && Route::has($route)) ? route($route) : null;
+            $active = false;
+            if ($url !== null) {
+                $active = request()->routeIs($route);
+                if (! $active && str_ends_with($route, '.index')) {
+                    $prefix = substr($route, 0, -strlen('.index'));
+                    $active = request()->routeIs($prefix.'.*');
+                }
+                if ($route === 'help.index') {
+                    $active = request()->routeIs('help.index');
+                }
+            }
+
+            return [
+                'route' => $route,
+                'label' => $label,
+                'description' => $description,
+                'permission' => $permission,
+                'url' => $url,
+                'active' => $active,
+            ];
+        };
+        $all = 'Verified account';
+        $ops = 'System administrator, exam administrator, invigilator, reviewer or auditor';
+        $admin = 'System or exam administrator';
+
+        $groups = [
+            ['key' => 'overview', 'title' => 'Overview', 'icon' => 'bi-speedometer2', 'description' => 'Your starting point and account.', 'entries' => [
+                $entry('dashboard', 'Dashboard', 'Summary of rooms, sessions, jobs, events and recent activity.', $all, true),
+                $entry('profile.edit', 'Profile', 'Your name, email, password and account deletion.', $all, true),
+            ]],
+            ['key' => 'exam-management', 'title' => 'Exam Management', 'icon' => 'bi-building', 'description' => 'Rooms and sessions that organize every recording.', 'entries' => [
+                $entry('exam-rooms.index', 'Exam Rooms', 'Physical rooms where examinations take place.', $all, true),
+                $entry('exam-sessions.index', 'Exam Sessions', 'A scheduled examination in a room; uploads and jobs attach to a session.', $all, true),
+            ]],
+            ['key' => 'monitoring', 'title' => 'Monitoring', 'icon' => 'bi-broadcast', 'description' => 'Live sources, recorded videos and the jobs that analyze them.', 'entries' => [
+                $entry('live.index', 'Live Monitoring', 'Monitor a camera source live from the AI service.', $ops, $user->hasAnyRole(self::EVIDENCE_ROLES)),
+                $entry('camera-sources.index', 'Camera Sources', 'Registered webcam/RTSP/test sources for live monitoring.', $all, true),
+                $entry('video-assets.index', 'Video Assets', 'Uploaded examination recordings.', $ops, $user->can('viewAny', VideoAsset::class)),
+                $entry('analysis-jobs.index', 'Analysis Jobs', 'Processing jobs that send a video to the AI service and track progress.', $ops, $user->can('viewAny', AnalysisJob::class)),
+            ]],
+            ['key' => 'detection-review', 'title' => 'Detection & Review', 'icon' => 'bi-shield-check', 'description' => 'Events, grouped incidents, evidence frames and per-job reports for human review.', 'entries' => [
+                $entry('detection-events.index', 'Detection Events', 'Individual observable events detected in a job (D/B/S codes).', $all, true),
+                $entry('incidents.index', 'Smart Incident Review', 'Related events grouped into one review item, in priority order.', $all, true),
+                $entry('evidence.index', 'Evidence', 'Snapshot/clip files attached to events.', $ops, $user->hasAnyRole(self::EVIDENCE_ROLES)),
+                $entry('reports.index', 'Reports', 'Per-job report list with summaries and PDF download for completed jobs.', $ops, $user->hasAnyRole(ReportController::REPORT_ROLES)),
+            ]],
+            ['key' => 'analytics', 'title' => 'Analytics', 'icon' => 'bi-graph-up', 'description' => 'Processing performance and the detection models in use.', 'entries' => [
+                $entry('metrics.index', 'Processing Metrics', 'FPS, latency and timing recorded per job.', $all, true),
+                $entry('model-versions.index', 'Model Versions', 'Detection model files available to analysis jobs.', $all, true),
+            ]],
+            ['key' => 'administration', 'title' => 'Administration', 'icon' => 'bi-gear', 'description' => 'Accounts, audit history, deleted-record recovery and system settings.', 'entries' => [
+                $entry('users.index', 'Users & Roles', 'Accounts and the roles assigned to them.', 'System administrator', $user->hasAnyRole(['system_admin'])),
+                $entry('audit-logs.index', 'Audit Logs', 'Recorded security and workflow events.', 'System administrator, exam administrator or auditor', $user->hasAnyRole(['system_admin', 'exam_admin', 'auditor'])),
+                $entry('trash.index', 'Trash', 'Soft-deleted records; restore is guarded and permanent deletion is restricted.', $admin, $user->hasAnyRole(self::ADMIN_ROLES)),
+                $entry('security.index', 'Security Center', 'Blocked sign-in attempts and IP controls.', 'System administrator', $user->hasAnyRole(['system_admin'])),
+                $entry('settings.index', 'Settings', 'System configuration reference.', $all, true),
+            ]],
+            ['key' => 'support', 'title' => 'Support', 'icon' => 'bi-question-circle', 'description' => 'This Help Center and its documentation.', 'entries' => [
+                $entry('help.index', 'Help Center', 'Guides, FAQ, troubleshooting and this site map.', $all, true),
+                $entry('help.documentation.index', 'Documentation', 'User manual and troubleshooting guides; administrator-only material is listed only for administrators.', $all, true),
+            ]],
+        ];
+
+        return collect($groups)
+            ->map(fn (array $group) => $group + [
+                'entries' => collect($group['entries'])->filter(fn (array $e) => $e['url'] !== null)->values()->all(),
+            ])
+            ->filter(fn (array $group) => $group['entries'] !== [])
+            ->map(fn (array $group) => $group + ['has_current' => collect($group['entries'])->contains('active', true)])
+            ->values()
+            ->all();
+    }
+
+    private function glossary(): array
+    {
+        return [
+            ['term' => 'Remote Job ID', 'definition' => 'Identifier assigned by the AI service when a job is submitted (remote_job_id). Without it, the job was never sent for analysis.', 'keywords' => 'remote_job_id ai service submit'],
+            ['term' => 'Correlation ID', 'definition' => 'Per-job identifier generated by this dashboard to trace one job across logs and the AI service.', 'keywords' => 'correlation_id trace log'],
+            ['term' => 'Detection Event', 'definition' => 'One observable behavior detected in a video, coded D (detection), B (behavior) or S (system). An event is not proof of misconduct.', 'keywords' => 'd1 b1 s3 event code alert'],
+            ['term' => 'Incident Group', 'definition' => 'Related raw events grouped by type, track and time so a reviewer sees one item with its best evidence.', 'keywords' => 'grouping grouped incident priority'],
+            ['term' => 'Evidence Quality', 'definition' => 'How strongly the attached evidence supports an event (high/medium/low/insufficient). A review aid, not a probability.', 'keywords' => 'evidence quality confidence duration'],
+            ['term' => 'Review Priority', 'definition' => 'Suggested review order (high/medium/low) driven mainly by evidence quality and event type.', 'keywords' => 'priority queue order review'],
+            ['term' => 'Temporary Track ID', 'definition' => 'Anonymous tracking identifier for a person within one job. It is not a student identity.', 'keywords' => 'track id temporary anonymous'],
+            ['term' => 'Soft Delete / Trash', 'definition' => 'A record moved to Trash instead of being erased. Restore may be blocked by a deleted parent or a missing file; permanent deletion stays restricted.', 'keywords' => 'trash deleted restore permanent retention'],
+            ['term' => 'Model Version', 'definition' => 'A named detection-model file (with checksum) that an analysis job runs.', 'keywords' => 'model version weights checksum'],
+            ['term' => 'Role & Permission', 'definition' => 'Your assigned role (system_admin, exam_admin, invigilator, reviewer, auditor) decides which modules you may open or act in. A 403 means the role is missing.', 'keywords' => 'permission role 403 access'],
+        ];
+    }
+
+    private function roleShortcuts(User $user): array
+    {
+        $catalogue = [
+            'system_admin' => ['label' => 'System Administrator', 'tasks' => 'Everything, including users, security, trash permanent deletion of eligible unlinked records, and model versions.'],
+            'exam_admin' => ['label' => 'Exam Administrator', 'tasks' => 'Rooms, sessions, uploads, creating/retrying jobs, reviews, reports and trash restore (permanent deletion stays system-admin only).'],
+            'invigilator' => ['label' => 'Invigilator', 'tasks' => 'Live monitoring start/stop, viewing videos/jobs/events/evidence and reports for review.'],
+            'reviewer' => ['label' => 'Reviewer', 'tasks' => 'Incident/event review queues, evidence inspection and reports. Trash and user administration are not available.'],
+            'auditor' => ['label' => 'Auditor', 'tasks' => 'Read-focused access: jobs, evidence, reports, metrics and audit logs.'],
+        ];
+
+        return collect($catalogue)
+            ->only($user->roles->pluck('name')->all())
+            ->map(fn (array $item, string $role) => $item + ['role' => $role])
+            ->values()
+            ->all();
     }
 
     private function documentationCatalogue(): array

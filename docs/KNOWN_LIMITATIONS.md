@@ -56,3 +56,10 @@
 - Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as '�'.
 - Authorization is role-based only; there is no per-session ownership scoping in the schema.
 
+## Dashboard UX / Trash (2026-12-10)
+- Trash permanent deletion is now **evidence-based per record**, superseding the blanket wording above: unlinked leaf DetectionEvents (no evidence/reviews/incident group), ModelVersions (no jobs/events), ExamSessions (no linked records) and Users (no created/uploaded/reviewed records) are eligible for system-admin force-delete; VideoAssets, AnalysisJobs and EventEvidence remain **always retained**. Restore of a VideoAsset whose physical file is missing stays blocked ("Missing physical file") — re-upload is required; missing files are never auto-restored.
+- The briefed "73 deleted records" state was **not present** in the dev DB at audit time (1 trashed VideoAsset). Category mapping for that pattern is documented in `docs/TRASH_RESTRICTION_EXPLANATION.md`.
+- **Dev-server OPcache pitfall**: XAMPP Windows OPcache (`validate_timestamps=Off`) serves stale classes/views to long-running `php artisan serve` processes (observed as a false `/video-assets` 500 after model edits). Restart the dev server after changing models, or enable timestamp revalidation locally. Not a production-code defect.
+- Accessibility is aligned in practice (labels, focus, ARIA on sitemap/accordion, text+colour status) but **no formal WCAG certification or screen-reader lab testing** was performed. Browser responsive validation used the seeded local admin account; other roles were covered by feature tests, not separate browser sessions.
+- Report PDF download still depends on DomPDF being installed (see above); playback overlay tracks remain fixture-based (`storage/app/playback/{id}/tracks.json`).
+

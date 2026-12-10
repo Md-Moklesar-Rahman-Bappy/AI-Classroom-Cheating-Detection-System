@@ -11,7 +11,7 @@
 
 <div class="alert alert-warning d-flex gap-2 py-2" role="note" style="font-size:13px">
     <i class="bi bi-shield-exclamation flex-shrink-0" aria-hidden="true"></i>
-    <div><strong>Permanent deletion is restricted.</strong> Records linked to analysis jobs, evidence, review decisions or audit history are preserved and cannot be permanently deleted from this screen. Only unlinked exam rooms and camera sources are eligible.</div>
+    <div><strong>Permanent deletion is restricted.</strong> Records linked to analysis jobs, evidence, review decisions or audit history are preserved and cannot be permanently deleted from this screen. Only records with no linked children — checked against both live and trashed rows — are eligible; video assets, analysis jobs and evidence files are always retained.</div>
 </div>
 
 @php $canForce = auth()->user()->hasAnyRole(['system_admin']); @endphp
@@ -105,10 +105,13 @@
                             <span class="badge bg-success status-badge">Recoverable</span>
                         @else
                             <span class="badge bg-danger status-badge" title="{{ $item['restore_blocker'] }}">Blocked</span>
+                            <div><span class="badge bg-light text-dark border status-badge">{{ $item['restore_category_label'] ?? 'Blocked' }}</span></div>
                             <div class="text-danger" style="font-size:11px;max-width:200px" title="{{ $item['restore_blocker'] }}">{{ Str::limit($item['restore_blocker'], 70) }}</div>
                         @endif
                         @if($item['permanent_blocker'])
-                            <div><span class="badge bg-warning text-dark status-badge" title="{{ $item['permanent_blocker'] }}">Permanent delete restricted</span></div>
+                            <div><span class="badge bg-warning text-dark status-badge" title="{{ $item['permanent_blocker'] }}">Permanent delete restricted</span><span class="text-muted d-block" style="font-size:11px">{{ str_replace('_', ' ', $item['permanent_category'] ?? '') }}</span></div>
+                        @else
+                            <div><span class="badge bg-light text-dark border status-badge">Permanent delete: eligible</span></div>
                         @endif
                     </td>
                     <td style="white-space:nowrap">
@@ -140,8 +143,8 @@
                     </label>
                     <span class="badge {{ $item['recoverable'] ? 'bg-success' : 'bg-danger' }} status-badge flex-shrink-0">{{ $item['recoverable'] ? 'Recoverable' : 'Blocked' }}</span>
                 </div>
-                <div class="text-muted mt-1" style="font-size:12px">Deleted {{ $item['deleted_at']?->format('Y-m-d H:i') ?? '—' }} • Linked: {{ $item['linked'] }}@if($item['permanent_blocker']) • Permanent delete restricted @endif</div>
-                @if(! $item['recoverable'])<div class="text-danger" style="font-size:12px">{{ $item['restore_blocker'] }}</div>@endif
+                <div class="text-muted mt-1" style="font-size:12px">Deleted {{ $item['deleted_at']?->format('Y-m-d H:i') ?? '—' }} • Linked: {{ $item['linked'] }}@if($item['permanent_blocker']) • Permanent delete restricted ({{ str_replace('_', ' ', $item['permanent_category'] ?? '') }}) @else • Permanent delete eligible @endif</div>
+                @if(! $item['recoverable'])<div class="text-danger" style="font-size:12px"><span class="badge bg-light text-dark border status-badge">{{ $item['restore_category_label'] ?? 'Blocked' }}</span> {{ $item['restore_blocker'] }}</div>@endif
                 <div class="d-flex gap-1 mt-2 flex-wrap">
                     @if($item['recoverable'])
                         <form method="POST" action="{{ route('trash.restore', $item['id']) }}?type={{ $item['type'] }}" class="d-inline" data-confirm-restore="{{ $item['label'] }} {{ $item['id'] }}">@csrf<button type="submit" class="btn btn-sm btn-success focus-ring">Restore</button></form>

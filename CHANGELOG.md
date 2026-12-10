@@ -136,3 +136,17 @@
 - Reports sidebar now opens the dedicated Reports Index (GET /reports, reports.index) listing reportable analysis jobs with summary cards, search/filter/pagination; job-scoped Events/Evidence links; report detail gains Print/All Reports. See docs/REPORTS_MODULE_AUDIT.md and docs/REPORTS_DASHBOARD_DESIGN.md.
 - Trash redesigned as a unified, searchable, paginated table with guarded restore (parent/linked/physical-file checks) and restricted permanent deletion (only unlinked rooms/cameras). See docs/TRASH_MODULE_AUDIT.md and docs/TRASH_MANAGEMENT_DESIGN.md.
 
+## [Unreleased] - 2026-12-10 — Dashboard UX, Help Site Map, Trash Workflow
+### Added
+- Interactive Help Center **System Site Map**: grouped Overview / Exam Management / Monitoring / Detection & Review / Analytics / Administration / Support; links rendered only when the named route exists and the user's role/policy allows it; current module highlighted (`aria-current="page"`); searchable via existing help search; Bootstrap accordion for mobile/keyboard.
+- Help **Glossary** (10 terms) and **Your Role Shortcuts** for the signed-in user's role(s).
+
+### Changed
+- Sidebar, footer and user dropdown hide unauthorized modules (Live, Evidence, Trash, Reports, Audit Logs, Video/Automated jobs, Users) instead of showing 403 dead-ends; added missing **Incidents** link; active links carry `aria-current`. Users link now matches the `system_admin` route middleware (no `UserPolicy` exists).
+- Trash: restore/permanent blockers categorised (missing_file, parent_deleted, missing_parent, linked_records, retention_restricted, protected_audit_history, eligible); permanent-deletion eligibility now checks actual live+trashed FK children for DetectionEvent/ModelVersion/User/ExamSession (previously blanket-blocked by type); force-delete row removal wrapped in a DB transaction. Videos, jobs and evidence remain always retained; foreign-key protection unchanged.
+- Responsive: dashboard status cards full-width below `sm` (320px overflow), glossary table fixed layout, support-link wrapping, global `img/video{max-width:100%}`, wrapping pagination.
+
+### Verified
+- Browser (Edge/Playwright): 9 pages × 9 viewports, all 200, 0 page overflow, 0 console errors; mobile sidebar opens.
+- New `DashboardUxSitemapTrashTest` (8 tests). See `docs/FINAL_DASHBOARD_QA_REPORT.md` for exact suite/build results.
+
