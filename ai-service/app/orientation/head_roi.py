@@ -126,12 +126,57 @@ def associate_faces(tracks, faces: list[dict]) -> dict[int, tuple[dict, float]]:
     return matched_tracks
 
 
-def geometric_head_estimate(person: dict) -> HeadROI:
-    """Top-of-box head *estimate* (not a detection). Always unvalidated/low."""
+def geometric_head_estimate(
+    person: dict,
+    face_bbox: dict | None = None,
+    face_match_score: float | None = None,
+) -> HeadROI:
+    """Top-of-box head *estimate* (not a detection).
+
+    If a ``face_bbox`` is provided (from a real detection with unknown pose),
+    the estimate is refined to that region while still marked unvalidated.
+    The source remains ``estimated_geometric`` because no yaw/pitch angles
+    are available; the face bbox only improves spatial placement.
+    """
     pw = person["x_max"] - person["x_min"]
     ph = person["y_max"] - person["y_min"]
     if pw <= 0 or ph <= 0:
         return HeadROI(bbox=None, source=HEAD_SOURCE_NONE, reason="invalid_person_bbox")
+
+    # Quality based on person box size: larger persons yield more reliable
+    # geometric estimates. Thresholds match GeometricOrientationEstimator.
+    if pw < 40 or ph < 80:
+        quality = "low"
+    elif pw < 80 or ph < 160:
+        quality = "medium"
+    else:
+        quality = "high"
+
+    # If a face bbox is provided from a real detection (e.g., Haar cascade
+    # or MediaPipe without pose matrix), use it to refine the head ROI.
+    if face_bbox is not None:
+        fb = face_bbox
+        bbox = {
+            "x_min": float(fb["x_min"]),
+            "y_min": float(fb["y_min"]),
+            "x_max": float(fb["x_max"]),
+            "y_max": float(fb["y_max"]),
+        }
+        reason = (
+            "refined_from_detected_face_no_pose"
+            if face_match_score is not None
+            else "top_of_person_box_estimate_not_detected"
+        )
+        return HeadROI(
+            bbox=bbox,
+            source=HEAD_SOURCE_ESTIMATED,
+            validated=False,
+            quality=quality,
+            match_score=face_match_score,
+            reason=reason,
+        )
+
+    # Fallback: top-of-person-box estimate.
     cx = (person["x_min"] + person["x_max"]) / 2
     hw = 0.30 * pw  # half-width: head box is 60% of person width
     bbox = {
@@ -146,6 +191,6 @@ def geometric_head_estimate(person: dict) -> HeadROI:
         bbox=bbox,
         source=HEAD_SOURCE_ESTIMATED,
         validated=False,
-        quality="low",
+        quality=quality,
         reason="top_of_person_box_estimate_not_detected",
     )

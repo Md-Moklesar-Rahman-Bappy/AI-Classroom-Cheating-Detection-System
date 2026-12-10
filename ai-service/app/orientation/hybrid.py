@@ -229,22 +229,34 @@ class HybridHeadPoseEstimator(OrientationEstimator):
         kind = face.get("haar_kind") or "unknown"
         face_w = fb["x_max"] - fb["x_min"]
         quality = "medium" if face_w >= 48 else "low"
+        # Correct source attribution: MediaPipe faces (even without pose)
+        # are detected_face; Haar faces are detected_haar.
+        roi_source = (
+            HEAD_SOURCE_DETECTED_FACE
+            if self._frame_source == HEAD_SOURCE_DETECTED_FACE
+            else HEAD_SOURCE_DETECTED_HAAR
+        )
+        reason_suffix = (
+            "roi_no_yaw_pitch"
+            if roi_source == HEAD_SOURCE_DETECTED_FACE
+            else f"haar_{kind}_roi_no_yaw_pitch"
+        )
         return OrientationObservation(
             orientation_state="uncertain",
             measurement_quality=quality,
             supporting_geometry={
                 "face_bbox": fb,
                 "face_width_px": face_w,
-                "head_roi_source": HEAD_SOURCE_DETECTED_HAAR,
+                "head_roi_source": roi_source,
                 "haar_kind": kind,
                 "match_score": score,
                 "mediapipe_available": self.mediapipe_available,
                 "track_generation": generation,
             },
             visible_landmark_count=int(face.get("landmark_count") or 0),
-            insufficient_reason=f"haar_{kind}_roi_no_yaw_pitch",
+            insufficient_reason=reason_suffix,
             head_bbox=dict(fb),
-            head_roi_source=HEAD_SOURCE_DETECTED_HAAR,
+            head_roi_source=roi_source,
             head_roi_validated=True,
             **base,
         )

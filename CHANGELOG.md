@@ -1,3 +1,13 @@
+## [0.9.4] - 2026-12-10
+### Fixed (head orientation hotfix)
+- Head ROI estimation: `geometric_head_estimate()` now assigns quality based on person bbox size (medium/high for large boxes, was always low) and supports face bbox refinement for detected faces without pose. Estimates remain `validated=False` (correct: never a detection).
+- MediaPipe threshold: `min_face_width_px` lowered from 40 to 24 (matches Haar), allowing smaller faces to produce valid yaw/pitch/roll instead of uncertain/low.
+- Hybrid source attribution: MediaPipe faces without pose matrix now correctly marked `detected_face` (was incorrectly `detected_haar`). Accurate `insufficient_reason` strings.
+- Geometric estimator: uses ROI quality from `geometric_head_estimate()` for consistent measurement quality.
+- **Root cause**: Without MediaPipe `face_landmarker.task` provisioned, system falls back to Haar (no yaw/pitch) → all observations "uncertain" → B1/B2 never fire. This is correct behavior (no guessing direction without data), but requires model provisioning for production B1/B2 detection. See `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`, `docs/HEAD_ROI_EVALUATION.md`, `docs/HEAD_POSE_RUNTIME_REPORT.md`.
+### Verification
+- Python: **29 passed** in `test_head_orientation_hotfix.py` (16 scenarios from brief), **11 passed** in `test_final_stability.py`, **13 passed** in `test_tracking_orientation.py`. Runtime validation script `ai-service/scripts/head_orientation_runtime_validation.py` confirms MediaPipe path produces B1/B2 events (100% detection rate synthetic), geometric fallback correctly insufficient.
+
 ## [0.9.3] - 2026-12-09
 ### Fixed (final stability verification)
 - Temporal events: seconds-based cooldown/absence/min-support-duration equivalents (FPS- and frame-skip-invariant, frame thresholds remain the fallback), absence tick vs source-frame vs seconds accounting separated, supporting observations count only the triggering reliable state, static tall person box can no longer be labelled backward, D3 emits one episode event with the highest-confidence person as primary bbox, and track generation propagates to events/API.

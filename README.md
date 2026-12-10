@@ -3,6 +3,10 @@
 
 > AI-assisted examination surveillance system designed to detect predefined suspicious examination events using computer vision, object detection, tracking, and behavioral analysis.
 
+## Head orientation hotfix (2026-12-10)
+
+Repeated head turning was not consistently detected as B1/B2 events. Root cause: without MediaPipe `face_landmarker.task` provisioned, the system falls back to Haar cascades (head bbox only, no yaw/pitch) → all observations "uncertain" → temporal rules correctly refuse to guess direction. Hotfix improves geometric estimate quality (size-based), lowers MediaPipe face width threshold (40→24px), and fixes source attribution for MediaPipe faces without pose. **Production B1/B2 detection requires provisioning the MediaPipe model** (`ai-service/models/face_landmarker.task` or `MEDIAPIPE_FACE_MODEL_PATH` env). Details: `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`, `docs/HEAD_ROI_EVALUATION.md`, `docs/HEAD_POSE_RUNTIME_REPORT.md`.
+
 ## Final stability update (2026-12-09)
 
 A stability verification pass made the temporal rules timestamp-based

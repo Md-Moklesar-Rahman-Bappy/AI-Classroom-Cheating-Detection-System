@@ -80,6 +80,25 @@ No event record is an automatic disciplinary result. Final interpretation remain
 ## Evidence Annotation (Phase 5)
 Every evidence screenshot highlights only the triggering track: `Track #X` + `Event Code + Label` (e.g., `B1 Looking Left`, `D2 Mobile Phone Detected`) + frame/timestamp, using color policy D1 green, D2 blue, B1/B2/B3 orange, B4 red; other students gray 1px. Phone D2 associates to nearest track within 300px; B4 uses last known bbox and label `Possible Seat Departure`. See `EVIDENCE_ANNOTATION_SYSTEM.md`.
 
+## Head Orientation (2026-12-10 hotfix)
+
+Head pose is **observable head orientation**, not eye gaze and not attention target. The system estimates where the head is pointing (forward/left/right/down/backward) from facial landmarks or geometry. It does NOT infer what the person is looking at or why.
+
+**Methods** (see `docs/HEAD_ROI_EVALUATION.md`):
+- `mediapipe-headpose-v1`: MediaPipe Face Landmarker → yaw/pitch/roll degrees → discrete state. Requires `face_landmarker.task` model provisioned.
+- `hybrid-v1` (default): MediaPipe → Haar cascades (head bbox only, state="uncertain") → geometric estimate (unvalidated, dashed).
+- `geometric-v1`: Person centroid movement (legacy, not recommended for seated head turns).
+
+**Head ROI rendering**:
+- Solid blue: detected face (`detected_face`) or Haar (`detected_haar`), `head_roi_validated=True`
+- Dashed blue: geometric estimate (`estimated_geometric`), `head_roi_validated=False`
+
+**States**: `forward`, `left`, `right`, `down`, `backward`, `uncertain`, `unavailable`
+
+**Quality**: `high` | `medium` | `low` | `unavailable`. Reliable for B1/B2/B3 requires medium/high + non-uncertain state.
+
+**Without MediaPipe model**: Haar/geometric provide head location but not direction. Observations are "uncertain" → B1/B2 do not fire. This is correct behavior. Provision model for production orientation detection. See `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`.
+
 ## Known Limitations (MVP)
 
 - Single-frame noise does not generate repeated alerts (minimum consecutive observations filter)
@@ -89,4 +108,5 @@ Every evidence screenshot highlights only the triggering track: `Track #X` + `Ev
 - Looking-left/right/back events may fire on brief head turns below minimum consecutive observations
 - Leaving-seat may be sensitive to camera angle; temporary standing may not trigger
 - No facial recognition, no identity inference, no protected characteristic inference
+- Head pose requires MediaPipe model for directional (left/right/down) detection; Haar/geometric fallback yields "uncertain" state
 - Temporal rules configured; not learned; may need tuning on validation data

@@ -68,7 +68,7 @@ class MediaPipeHeadPoseEstimator(OrientationEstimator):
         model_path: str | None = None,
         yaw_threshold_deg: float = 25.0,
         pitch_down_threshold_deg: float = 20.0,
-        min_face_width_px: float = 40.0,
+        min_face_width_px: float = 24.0,
         num_faces: int = 8,
         method_version: str = METHOD_VERSION,
     ):

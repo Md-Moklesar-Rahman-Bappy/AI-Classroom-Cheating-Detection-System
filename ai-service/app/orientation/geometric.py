@@ -42,25 +42,22 @@ class GeometricOrientationEstimator(OrientationEstimator):
                 insufficient_reason="invalid_bbox",
                 method_version=self.method_version,
             )
-        _est = geometric_head_estimate(
-            {
-                "x_min": float(bbox.x_min),
-                "y_min": float(bbox.y_min),
-                "x_max": float(bbox.x_max),
-                "y_max": float(bbox.y_max),
-            }
-        )
+        person = {
+            "x_min": float(bbox.x_min),
+            "y_min": float(bbox.y_min),
+            "x_max": float(bbox.x_max),
+            "y_max": float(bbox.y_max),
+        }
+        _est = geometric_head_estimate(person)
         cx = (bbox.x_min + bbox.x_max) / 2
         cy = (bbox.y_min + bbox.y_max) / 2
         prev = self._prev_centers.get(track.track_id)
         self._prev_centers[track.track_id] = (cx, cy)
 
-        if w < 20 or h < 40:
-            quality = "low"
-        elif w < 40 or h < 80:
-            quality = "medium"
-        else:
-            quality = "high"
+        # Use the ROI quality estimated from person box size for measurement.
+        # geometric_head_estimate now assigns medium/high when the person
+        # box is large enough; small boxes remain low.
+        quality = _est.quality
 
         if prev is None:
             return OrientationObservation(

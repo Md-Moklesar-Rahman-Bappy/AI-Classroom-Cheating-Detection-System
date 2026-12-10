@@ -44,6 +44,13 @@
 - Authorization is role-based only (custom `roles()` relation, not Spatie): `User::assignRole()` does not exist; assign via `roles()->sync([...])` with seeded role rows.
 - Report download falls back to HTML (DomPDF not installed) — see Reports & Trash below.
 
+## Head Orientation (2026-12-10 hotfix)
+- **MediaPipe model required for B1/B2**: Without `face_landmarker.task` provisioned, system falls back to Haar (head bbox only, no yaw/pitch) → all observations "uncertain" → B1/B2 events never fire. This is correct (no direction guessing without data). Provision model in `ai-service/models/face_landmarker.task` or set `MEDIAPIPE_FACE_MODEL_PATH` env var for production head orientation detection. See `docs/HEAD_ORIENTATION_ROOT_CAUSE.md`.
+- **Geometric fallback quality**: After hotfix, quality reflects person bbox size (medium/high for large boxes). Still `validated=False`, source `estimated_geometric`, drawn dashed. Never supports left/right claims in hybrid mode.
+- **Face width threshold**: MediaPipe `min_face_width_px` lowered 40→24 (2026-12-10). Faces <24px still rejected as uncertain/low.
+- **Source attribution**: MediaPipe faces without pose matrix now correctly marked `detected_face` (was `detected_haar`). Rendering solid blue either way; metadata accurate for debugging.
+- **No accuracy claims**: Precision/recall/F1 not measured (no labeled ground truth). Runtime validation uses synthetic data only. See `docs/HEAD_POSE_RUNTIME_REPORT.md`.
+
 ## Reports & Trash
 - DomPDF is not installed: report download falls back to an HTML attachment (labelled Download, not PDF).
 - Trash permanent deletion is intentionally restricted to unlinked exam rooms/camera sources; records tied to jobs/evidence/reviews are preserved. No deleted_by column exists, so Trash shows Deleted By as '�'.

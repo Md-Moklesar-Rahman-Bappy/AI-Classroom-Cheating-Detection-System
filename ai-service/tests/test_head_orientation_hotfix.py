@@ -164,7 +164,9 @@ def test_geometric_estimate_is_flagged_unvalidated():
     roi = geometric_head_estimate({"x_min": 100, "y_min": 100, "x_max": 220, "y_max": 260})
     assert roi.source == "estimated_geometric"
     assert roi.validated is False
-    assert roi.quality == "low"
+    # Quality reflects person box size (120x160 -> high). Geometric estimates
+    # remain unvalidated regardless of quality: never a detection.
+    assert roi.quality in ("medium", "high")
     assert roi.bbox["y_min"] == 100
 
 
