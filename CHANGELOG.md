@@ -1,3 +1,12 @@
+## [0.9.6] - 2026-12-10
+### Added (unified Review Center)
+- Unified Review Center at GET /reviews (reviews.index): one human-review workspace over existing IncidentGroup/DetectionEvent/ReviewDecision data with six tabs - Smart Review Queue (default: pending high+medium), Pending Reviews, Reviewed Incidents, Needs Further Review, Review History (append-only decisions) and All Incidents (incl. low/diagnostic). Incident grouping and AI detection logic untouched; no duplicated incidents, no deleted/overwritten decisions. See docs/UNIFIED_REVIEW_CENTER.md.
+- Incident detail page gains a Human Review card (per-event confirm-suspicious / dismiss-as-normal / needs-further-review + notes, prior decisions, evidence preview); recording a decision re-syncs the parent incident derived review_status and audits decision + review_decision_id + incident_group_id.
+- Added IncidentGroupPolicy (view: all five roles; review: reviewer/system_admin/exam_admin) enforced via role middleware + policy in ReviewCenterController; decision POST gained role middleware as defense-in-depth. Event detail no longer renders the decision form to read-only roles (invigilator/auditor).
+- Sidebar Detection & Review now reads Events / Review Center / Evidence; legacy GET /incidents routes preserved unchanged for backward compatibility.
+### Verification (exact, 2026-12-10)
+- Laravel: **280 passed (1130 assertions)** incl. new UnifiedReviewCenterTest (14 tests); Pint --test on changed files passed; composer validate valid; Vite build succeeded.
+
 ## [0.9.5] - 2026-12-10
 ### Fixed (final remaining-work audit)
 - VideoAsset integrity: added exception-safe physical-file helpers with re-upload guidance; analysis-job edit/retry now block missing-file assets (create already failed closed), forms disable missing assets, listings hide analysis actions for missing files, and new uploads record SHA-256 checksums. Pre-existing dev assets 4 and 5 remain preserved but require re-upload; they were not fabricated or deleted.

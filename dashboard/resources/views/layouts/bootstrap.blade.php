@@ -117,14 +117,15 @@
 
             <div class="nav-section">Detection & Review</div>
             <a class="nav-link {{ request()->routeIs("detection-events.*") ? "active" : "" }}" href="{{ route("detection-events.index") }}" @if(request()->routeIs("detection-events.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-activity" aria-hidden="true"></i> <span>Events</span></a>
-            <a class="nav-link {{ request()->routeIs("incidents.*") ? "active" : "" }}" href="{{ route("incidents.index") }}" @if(request()->routeIs("incidents.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-shield-check" aria-hidden="true"></i> <span>Incidents</span></a>
+            @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']))
+            <a class="nav-link {{ request()->routeIs("reviews.*") || request()->routeIs("incidents.*") ? "active" : "" }}" href="{{ route("reviews.index") }}" @if(request()->routeIs("reviews.*") || request()->routeIs("incidents.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-shield-check" aria-hidden="true"></i> <span>Review Center</span></a>
+            @endif
             @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']))
             <a class="nav-link {{ request()->routeIs("evidence.*") ? "active" : "" }}" href="{{ route("evidence.index") }}" @if(request()->routeIs("evidence.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> <span>Evidence</span></a>
             @endif
             @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin']))
             <a class="nav-link {{ request()->routeIs("trash.*") ? "active" : "" }}" href="{{ route("trash.index") }}" @if(request()->routeIs("trash.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-trash" aria-hidden="true"></i> <span>Trash</span></a>
             @endif
-            <a class="nav-link {{ request()->routeIs("detection-events.*") && request()->query("review_status")=="pending" ? "active" : "" }}" href="{{ route("detection-events.index") }}?review_status=pending" onclick="autoCloseSidebar()"><i class="bi bi-eye" aria-hidden="true"></i> <span>Reviews</span> <span class="badge bg-warning text-dark">pending</span></a>
             @if($navUser && $navUser->hasAnyRole(['system_admin','exam_admin','invigilator','reviewer','auditor']) && \Illuminate\Support\Facades\Route::has("reports.index"))
             <a class="nav-link {{ request()->routeIs("reports.*") ? "active" : "" }}" href="{{ route("reports.index") }}" @if(request()->routeIs("reports.*")) aria-current="page" @endif onclick="autoCloseSidebar()"><i class="bi bi-file-text" aria-hidden="true"></i> <span>Reports</span></a>
             @endif
@@ -174,7 +175,7 @@
             </div>
             <div class="d-flex align-items-center gap-2">
                 <span class="badge bg-success d-none d-md-inline-flex align-items-center gap-1 status-badge"><i class="bi bi-circle-fill" style="font-size:7px" aria-hidden="true"></i> System Operational</span>
-                <a href="{{ route("detection-events.index") }}?review_status=pending" class="btn btn-sm btn-outline-warning d-none d-md-inline-flex focus-ring" title="Pending reviews"><i class="bi bi-eye me-1" aria-hidden="true"></i> Reviews</a>
+                <a href="{{ route("reviews.index") }}" class="btn btn-sm btn-outline-warning d-none d-md-inline-flex focus-ring" title="Review Center"><i class="bi bi-eye me-1" aria-hidden="true"></i> Review Center</a>
                 <form method="POST" action="{{ route("logout") }}" class="d-inline d-lg-none">@csrf<button class="btn btn-sm btn-outline-danger focus-ring" aria-label="Logout"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button></form>
             </div>
         </div>

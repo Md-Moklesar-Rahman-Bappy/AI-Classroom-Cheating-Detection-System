@@ -85,12 +85,17 @@
                 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Review Status</span><span class="badge @if($detectionEvent->review_status=="pending") bg-warning text-dark @elseif($detectionEvent->review_status=="confirmed_suspicious") bg-danger @else bg-success @endif status-badge">{{ $detectionEvent->review_status }}</span></div>
                 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Reviewer</span><span>{{ $detectionEvent->reviewed_by ?? "—" }}</span></div>
                 <div class="mb-3"><div class="text-muted" style="font-size:11px;letter-spacing:0.06em;text-transform:uppercase;">Note</div><div class="bg-light rounded p-2" style="font-size:13px;min-height:40px;">{{ $detectionEvent->reviewer_note ?? "—" }}</div></div>
+                @if(auth()->user()->hasAnyRole(['reviewer','system_admin','exam_admin']))
                 <form method="POST" action="{{ route("detection-events.review",$detectionEvent) }}">
                     @csrf
                     <div class="mb-2"><label class="form-label" style="font-size:12px;">Decision</label><select name="decision" class="form-select" required><option value="confirmed_suspicious">confirmed_suspicious</option><option value="dismissed_normal">dismissed_normal</option><option value="needs_further_review">needs_further_review</option></select></div>
-                    <div class="mb-3"><label class="form-label" style="font-size:12px;">Note</label><input type="text" name="note" class="form-control" placeholder="Required for confirmed/needs"></div>
+                    <div class="mb-3"><label class="form-label" style="font-size:12px;">Note</label><input type="text" name="note" class="form-control" maxlength="500" placeholder="Reviewer note (optional)"></div>
                     <button class="btn btn-primary w-100"><i class="bi bi-check2 me-1"></i> Submit Review</button>
                 </form>
+                @else
+                <div class="alert alert-light py-2 mb-2" style="font-size:12px;"><i class="bi bi-lock me-1"></i>Your role can view this event but cannot record decisions. Review recording requires the reviewer, system administrator, or exam administrator role. Decisions are recorded in the <a href="{{ route("reviews.index") }}">Review Center</a>.</div>
+                @endif
+                @if($detectionEvent->incidentGroup)<div class="mt-2" style="font-size:12px;"><a href="{{ route("incidents.show", $detectionEvent->incidentGroup) }}">Open grouped incident #{{ $detectionEvent->incidentGroup->id }}</a> in the Review Center workflow.</div>@endif
                 <div class="text-muted mt-2" style="font-size:11px;">All decisions are append-only and audited.</div>
             </div>
         </div>

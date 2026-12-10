@@ -71,7 +71,7 @@ class IncidentController extends Controller
 
     public function show(IncidentGroup $incident)
     {
-        $incident->load(['events.evidences', 'events.reviewDecisions', 'bestEvidence', 'job.videoAsset']);
+        $incident->load(['events.evidences', 'events.reviewDecisions.reviewer', 'bestEvidence', 'job.videoAsset']);
         AuditHelper::log('incident_viewed', 'incident_group', (string) $incident->id);
 
         return view('incidents.show', compact('incident'));

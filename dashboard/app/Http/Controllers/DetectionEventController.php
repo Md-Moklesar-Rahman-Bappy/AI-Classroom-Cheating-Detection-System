@@ -40,7 +40,7 @@ class DetectionEventController extends Controller
 
     public function show(DetectionEvent $detectionEvent)
     {
-        $detectionEvent->load(['evidences', 'job', 'modelVersion']);
+        $detectionEvent->load(['evidences', 'job', 'modelVersion', 'incidentGroup']);
         AuditHelper::log('event_viewed', 'detection_event', (string) $detectionEvent->id);
 
         return view('detection-events.show', compact('detectionEvent'));

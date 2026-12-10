@@ -140,6 +140,7 @@ class HelpController extends Controller
             ['key' => 'detection-review', 'title' => 'Detection & Review', 'icon' => 'bi-shield-check', 'description' => 'Events, grouped incidents, evidence frames and per-job reports for human review.', 'entries' => [
                 $entry('detection-events.index', 'Detection Events', 'Individual observable events detected in a job (D/B/S codes).', $all, true),
                 $entry('incidents.index', 'Smart Incident Review', 'Related events grouped into one review item, in priority order.', $all, true),
+                $entry('reviews.index', 'Review Center', 'Unified human review workspace: Smart Review Queue, pending, reviewed, needs-further-review, history and all grouped incidents.', $ops, $user->hasAnyRole(self::EVIDENCE_ROLES)),
                 $entry('evidence.index', 'Evidence', 'Snapshot/clip files attached to events.', $ops, $user->hasAnyRole(self::EVIDENCE_ROLES)),
                 $entry('reports.index', 'Reports', 'Per-job report list with summaries and PDF download for completed jobs.', $ops, $user->hasAnyRole(ReportController::REPORT_ROLES)),
             ]],

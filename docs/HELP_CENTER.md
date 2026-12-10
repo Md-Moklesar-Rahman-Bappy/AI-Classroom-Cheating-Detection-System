@@ -119,3 +119,6 @@ help page renders 45 searchable items in 7 sections; searching "remote job" repo
 "45 help topics available." and returns focus; `/` focuses search; the FAQ accordion
 opens one item at a time with correct `aria-expanded`; searching "evidence quality"
 shows and expands the matching FAQs.
+
+## Unified Review Center (2026-12-10)
+Human review now lives in one place: sidebar **Detection & Review → Review Center** (`/reviews`). The default **Smart Review Queue** tab lists pending high/medium grouped incidents; the other tabs cover **Pending Reviews**, **Reviewed Incidents**, **Needs Further Review**, **Review History** (every recorded decision, newest first) and **All Incidents** (including low-priority, D3 informational and S3 diagnostic items). Open an incident to see its best evidence and linked raw events, then — if your role permits recording decisions (reviewer, system administrator or exam administrator) — confirm suspicious, dismiss as normal, or flag needs further review with a note. Each decision is appended and audited; earlier decisions are never overwritten, and an AI alert alone is never proof of misconduct. Invigilator and auditor accounts can view incidents, evidence and history but cannot record decisions. The former standalone queue remains reachable at `/incidents`. See `docs/UNIFIED_REVIEW_CENTER.md`.

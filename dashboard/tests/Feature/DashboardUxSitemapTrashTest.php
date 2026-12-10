@@ -85,9 +85,9 @@ test('help includes glossary and role shortcuts without fake links', function ()
         ->toContain('Reviewer');
 });
 
-test('sidebar hides unauthorized modules but shows incidents to every verified user', function () {
+test('sidebar hides unauthorized modules but shows review center to authorized reviewers', function () {
     $reviewerHtml = $this->actingAs($this->reviewer)->get(route('dashboard'))->assertStatus(200)->getContent();
-    expect($reviewerHtml)->toContain('href="'.route('incidents.index').'"')
+    expect($reviewerHtml)->toContain('href="'.route('reviews.index').'"')
         ->toContain('href="'.route('evidence.index').'"')
         ->not->toContain('href="'.route('trash.index').'"')
         ->not->toContain('href="'.route('audit-logs.index').'"')
