@@ -1,7 +1,9 @@
 import queue
+import re
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
@@ -19,6 +21,100 @@ from ..tracking.centroid_tracker import SimpleCentroidTracker
 
 logger = get_logger(__name__)
 
+_SAFE_ERROR_MESSAGES = {
+    "camera_busy": "Camera could not be opened; it may be in use by another app or unavailable.",
+    "camera_unavailable": "Camera device unavailable for the requested index.",
+    "camera_invalid_index": "Invalid camera index.",
+    "camera_no_frames": "Camera opened but no frames were received.",
+    "camera_disconnected": "Camera disconnected.",
+    "source_unavailable": "Source unavailable.",
+    "source_disconnected": "Source disconnected.",
+    "inference_error": "Inference failed for a frame.",
+    "preview_encode_failed": "Preview encoding failed for a frame.",
+    "source_error": "Live source error.",
+}
+
+_URL_CRED_RE = re.compile(r"://[^/@\s]+@")
+_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s\"']+|/[^\s\"']+/(?:storage|video_assets)[^\s\"']*")
+
+
+def _redact(text: str) -> str:
+    text = _URL_CRED_RE.sub("://[REDACTED]@", str(text))
+    return _PATH_RE.sub("[REDACTED_PATH]", text)
+
+
+def _safe_error_code(exc: Exception) -> str:
+    code = getattr(exc, "code", None) or getattr(exc, "safe_code", None)
+    if code:
+        return str(code)
+    msg = str(exc).lower()
+    if "invalid camera index" in msg or "invalid webcam identifier" in msg:
+        return "camera_invalid_index"
+    if "no frames" in msg:
+        return "camera_no_frames"
+    if "webcam" in msg or "camera" in msg:
+        return "camera_busy"
+    if "stream" in msg or "not found" in msg or "no such file" in msg:
+        return "source_unavailable"
+    return "source_error"
+
+
+def _windowed_fps(timestamps) -> float:
+    ts = list(timestamps)
+    if len(ts) < 2:
+        return 0.0
+    span = ts[-1] - ts[0]
+    if span <= 0:
+        return 0.0
+    return (len(ts) - 1) / span
+
+
+def derive_display_status(
+    *,
+    state: str,
+    camera_opened: bool,
+    capture_loop_running: bool,
+    frames_captured: int,
+    frames_processed: int,
+    last_frame_age_seconds: float | None,
+    last_processed_age_seconds: float | None,
+    last_safe_error_code: str | None,
+    inference_status: str,
+    stale_threshold_seconds: float,
+) -> str:
+    if state == SourceState.stopped.value:
+        return "monitoring_stopped"
+    if last_safe_error_code == "camera_busy" and not camera_opened:
+        return "camera_busy"
+    if state == SourceState.failed.value:
+        if last_safe_error_code == "camera_no_frames":
+            return "preview_unavailable"
+        return "camera_disconnected"
+    fresh = last_frame_age_seconds is not None and last_frame_age_seconds <= stale_threshold_seconds
+    processed_fresh = (
+        frames_processed > 0
+        and last_processed_age_seconds is not None
+        and last_processed_age_seconds <= stale_threshold_seconds
+    )
+    if processed_fresh and inference_status != "error":
+        return "ai_processing"
+    if frames_captured > 0 and fresh:
+        return "frames_receiving"
+    if camera_opened and last_frame_age_seconds is not None and not fresh:
+        return "preview_unavailable"
+    if camera_opened:
+        return "camera_active"
+    if state in (
+        SourceState.connecting.value,
+        SourceState.connected.value,
+        SourceState.monitoring.value,
+        SourceState.reconnecting.value,
+    ):
+        return "camera_connecting"
+    if state == SourceState.disconnected.value:
+        return "camera_disconnected"
+    return "session_created"
+
 
 @dataclass
 class LiveMetrics:
@@ -29,6 +125,8 @@ class LiveMetrics:
     dropped_frames: int = 0
     reconnect_count: int = 0
     alert_latency_ms: float = 0.0
+    frames_captured: int = 0
+    frames_processed: int = 0
 
 
 @dataclass
@@ -45,7 +143,72 @@ class LiveSession:
     thread: threading.Thread | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     start_time: float | None = None
+    stopped_at: float | None = None
     error: str | None = None
+    camera_opened: bool = False
+    capture_loop_running: bool = False
+    frames_captured: int = 0
+    frames_processed: int = 0
+    preview_frames_emitted: int = 0
+    inference_status: str = "not_started"
+    last_safe_error_code: str | None = None
+    camera_backend: str | None = None
+    camera_index: int | None = None
+    last_processed_timestamp: float = 0.0
+    processed_timestamps: deque = field(default_factory=lambda: deque(maxlen=120))
+    preview_timestamps: deque = field(default_factory=lambda: deque(maxlen=120))
+    active_source: object = field(default=None, repr=False)
+
+    def diagnostics_snapshot(self) -> dict:
+        now = time.time()
+        last_frame_age = (
+            None if not self.last_frame_timestamp else max(0.0, now - self.last_frame_timestamp)
+        )
+        last_processed_age = (
+            None
+            if not self.last_processed_timestamp
+            else max(0.0, now - self.last_processed_timestamp)
+        )
+        stale_threshold = (self.config.frame_timeout_ms / 1000.0) if self.config else 3.0
+        display_status = derive_display_status(
+            state=self.state.value,
+            camera_opened=self.camera_opened,
+            capture_loop_running=self.capture_loop_running,
+            frames_captured=self.frames_captured,
+            frames_processed=self.frames_processed,
+            last_frame_age_seconds=last_frame_age,
+            last_processed_age_seconds=last_processed_age,
+            last_safe_error_code=self.last_safe_error_code,
+            inference_status=self.inference_status,
+            stale_threshold_seconds=stale_threshold,
+        )
+        processing_fps = float(self.metrics.fps) if self.frames_processed > 0 else 0.0
+        return {
+            "display_status": display_status,
+            "camera_opened": bool(self.camera_opened),
+            "capture_loop_running": bool(self.capture_loop_running),
+            "capture_running": bool(self.capture_loop_running),
+            "frames_captured": int(self.frames_captured),
+            "frames_processed": int(self.frames_processed),
+            "last_frame_timestamp": (
+                float(self.last_frame_timestamp) if self.last_frame_timestamp else None
+            ),
+            "last_frame_age_seconds": last_frame_age,
+            "last_processed_age_seconds": last_processed_age,
+            "processing_fps": processing_fps,
+            "preview_fps": (
+                _windowed_fps(self.preview_timestamps) if self.preview_frames_emitted > 0 else 0.0
+            ),
+            "preview_frames_emitted": int(self.preview_frames_emitted),
+            "inference_status": self.inference_status,
+            "last_safe_error_code": self.last_safe_error_code,
+            "safe_error_code": self.last_safe_error_code,
+            "camera_backend": self.camera_backend,
+            "camera_index": self.camera_index,
+            "started_at": float(self.start_time) if self.start_time else None,
+            "stopped_at": float(self.stopped_at) if getattr(self, "stopped_at", None) else None,
+            "thread_running": bool(self.thread and self.thread.is_alive()),
+        }
 
 
 _sessions: dict[str, LiveSession] = {}
@@ -53,15 +216,30 @@ _sessions_lock = threading.Lock()
 _single_source_limit = threading.Semaphore(1)
 
 
+def _parse_webcam_index(identifier) -> int:
+    raw = str(identifier).strip()
+    try:
+        idx = int(raw)
+    except (TypeError, ValueError):
+        from ..inputs.webcam import CameraOpenError
+
+        raise CameraOpenError(
+            "Invalid camera index: must be a non-negative integer", "camera_invalid_index"
+        )
+    if idx < 0:
+        from ..inputs.webcam import CameraOpenError
+
+        raise CameraOpenError(
+            "Invalid camera index: must be a non-negative integer", "camera_invalid_index"
+        )
+    return idx
+
+
 def _get_input_source(config: CameraSourceConfig):
     if config.source_type == "webcam":
         from ..inputs.webcam import WebcamInput
 
-        try:
-            idx = int(config.identifier)
-        except ValueError:
-            idx = 0
-        return WebcamInput(device_index=idx)
+        return WebcamInput(device_index=_parse_webcam_index(config.identifier))
     elif config.source_type in ("rtsp", "http"):
         from ..inputs.rtsp import RtspStreamInput
 
@@ -77,9 +255,12 @@ def _synthetic_input():
         def __init__(self):
             self.cap = None
             self._open = False
+            self.camera_opened = False
+            self.backend_name = None
 
         def open(self):
             self._open = True
+            self.camera_opened = True
 
         def metadata(self):
             from ..inputs.base import VideoMetadata
@@ -101,6 +282,7 @@ def _synthetic_input():
 
         def close(self):
             self._open = False
+            self.camera_opened = False
 
     return SyntheticInput()
 
@@ -135,46 +317,87 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
     renderer = BoundingBoxRenderer()
     reconnect_attempt = 0
     stale_count = 0
-    last_frame_time = time.time()
+    prev_capture_time: float | None = None
 
-    with _single_source_limit:
-        session.state = SourceState.connected
-        session.health = HealthState.healthy
+    acquired = False
+    while not session.stop_token.is_set():
+        if _single_source_limit.acquire(timeout=0.5):
+            acquired = True
+            break
+    if not acquired:
+        session.state = SourceState.stopped
+        session.capture_loop_running = False
+        return
+
+    try:
+        session.state = SourceState.connecting
+        session.health = HealthState.unknown
         session.start_time = time.time()
+        if session.config.source_type == "webcam":
+            try:
+                session.camera_index = _parse_webcam_index(session.config.identifier)
+            except Exception:
+                session.camera_index = None
 
         while not session.stop_token.is_set():
-            cap = None
+            source = None
             try:
                 source = _get_input_source(session.config)
+                session.active_source = source
                 source.open()
+                session.camera_opened = bool(getattr(source, "camera_opened", True))
+                session.camera_backend = getattr(source, "backend_name", None)
+                if session.config.source_type == "webcam" and session.camera_backend is None:
+                    session.camera_backend = getattr(source, "backend_name", None)
+                session.capture_loop_running = True
                 session.state = SourceState.monitoring
-                session.health = HealthState.healthy
+                session.health = HealthState.unknown
+                session.last_safe_error_code = None
+                session.error = None
                 reconnect_attempt = 0
                 stale_count = 0
+                prev_capture_time = None
 
                 for packet in source.frames():
                     if session.stop_token.is_set():
                         break
+                    frame = packet.frame
+                    if frame is None or getattr(frame, "size", 0) == 0:
+                        continue
                     now = time.time()
-                    if now - last_frame_time > session.config.frame_timeout_ms / 1000.0:
+                    frame_timeout = session.config.frame_timeout_ms / 1000.0
+                    if prev_capture_time is not None and now - prev_capture_time > frame_timeout:
                         stale_count += 1
                         session.health = HealthState.degraded
                         if stale_count >= session.config.max_stale_frames:
                             session.state = SourceState.reconnecting
+                            session.last_safe_error_code = "source_disconnected"
+                            session.error = _SAFE_ERROR_MESSAGES["source_disconnected"]
                             break
                     else:
                         stale_count = 0
                         session.health = HealthState.healthy
-                    last_frame_time = now
+                    prev_capture_time = now
                     session.last_frame_timestamp = now
                     session.metrics.last_frame_time = now
-                    session.metrics.frame_count += 1
+                    session.frames_captured += 1
+                    session.metrics.frames_captured = session.frames_captured
+                    session.metrics.frame_count = session.frames_captured
 
+                    session.inference_status = "running"
                     t0 = time.time()
                     try:
                         dets = detector.detect(packet.frame)
                     except Exception as e:
-                        logger.error(f"live detect failed: {e}")
+                        session.inference_status = "error"
+                        session.last_safe_error_code = "inference_error"
+                        session.error = _SAFE_ERROR_MESSAGES["inference_error"]
+                        session.health = HealthState.degraded
+                        logger.error(
+                            "live detect failed session=%s error_type=%s",
+                            session.session_id,
+                            type(e).__name__,
+                        )
                         continue
                     latency = (time.time() - t0) * 1000
                     session.metrics.latency_ms = latency
@@ -254,35 +477,100 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         track_statuses=engine.get_track_statuses({tr.track_id for tr in tracks}),
                     )
 
-                    small = cv2.resize(annotated, (320, 180))
-                    _, jpeg = cv2.imencode(".jpg", small)
-                    if jpeg is not None:
+                    session.frames_processed += 1
+                    session.metrics.frames_processed = session.frames_processed
+                    session.last_processed_timestamp = now
+                    session.processed_timestamps.append(now)
+                    session.metrics.fps = _windowed_fps(session.processed_timestamps)
+                    if session.last_safe_error_code == "inference_error":
+                        session.last_safe_error_code = None
+                        session.error = None
+                    session.inference_status = "running"
+
+                    try:
+                        small = cv2.resize(annotated, (320, 180))
+                        ok_enc, jpeg = cv2.imencode(".jpg", small)
+                    except Exception as e:
+                        ok_enc, jpeg = False, None
+                        logger.error(
+                            "live preview encode failed session=%s error_type=%s",
+                            session.session_id,
+                            type(e).__name__,
+                        )
+                    if not ok_enc or jpeg is None:
+                        session.last_safe_error_code = "preview_encode_failed"
+                        session.error = _SAFE_ERROR_MESSAGES["preview_encode_failed"]
+                        continue
+                    try:
+                        session.preview_queue.put_nowait(jpeg.tobytes())
+                    except queue.Full:
+                        try:
+                            session.preview_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                        session.metrics.dropped_frames += 1
                         try:
                             session.preview_queue.put_nowait(jpeg.tobytes())
                         except queue.Full:
-                            try:
-                                session.preview_queue.get_nowait()
-                            except queue.Empty:
-                                pass
-                            try:
-                                session.preview_queue.put_nowait(jpeg.tobytes())
-                            except queue.Full:
-                                pass
+                            pass
 
-                    elapsed = time.time() - session.start_time if session.start_time else 1
-                    session.metrics.fps = session.metrics.frame_count / max(1, elapsed)
+                    if session.frames_processed % 30 == 0:
+                        logger.info(
+                            "live %s fps=%.1f captured=%s processed=%s",
+                            session.session_id,
+                            session.metrics.fps,
+                            session.frames_captured,
+                            session.frames_processed,
+                        )
 
-                    if session.metrics.frame_count % 10 == 0:
-                        logger.info(f"live {session.session_id} fps={session.metrics.fps:.1f}")
+                session.capture_loop_running = False
+                session.camera_opened = False
+                if not session.stop_token.is_set() and session.state != SourceState.reconnecting:
+                    if session.config.source_type in ("webcam", "rtsp", "http"):
+                        code = (
+                            "camera_no_frames"
+                            if session.frames_captured == 0
+                            else "source_disconnected"
+                        )
+                        session.last_safe_error_code = code
+                        session.error = _SAFE_ERROR_MESSAGES.get(
+                            code, _SAFE_ERROR_MESSAGES["source_disconnected"]
+                        )
+                        session.state = SourceState.reconnecting
+                        session.health = HealthState.unhealthy
+                    else:
+                        session.state = SourceState.disconnected
+                        session.health = HealthState.unhealthy
+                        if "source_disconnected" != session.last_safe_error_code:
+                            session.last_safe_error_code = (
+                                session.last_safe_error_code or "source_disconnected"
+                            )
+                            session.error = _SAFE_ERROR_MESSAGES["source_disconnected"]
 
             except Exception as e:
-                session.error = str(e)[:500]
+                code = _safe_error_code(e)
+                session.last_safe_error_code = code
+                session.error = _SAFE_ERROR_MESSAGES.get(code, _SAFE_ERROR_MESSAGES["source_error"])
                 session.health = HealthState.unhealthy
                 session.state = SourceState.reconnecting
-                logger.error(f"live source error {session.session_id}: {e}")
+                session.capture_loop_running = False
+                session.camera_opened = False
+                if session.inference_status == "running":
+                    session.inference_status = "error"
+                logger.error(
+                    "live source error session=%s code=%s error_type=%s detail=%s",
+                    session.session_id,
+                    code,
+                    type(e).__name__,
+                    _redact(str(e))[:200],
+                )
             finally:
+                session.capture_loop_running = False
+                session.camera_opened = False
+                if session.active_source is source:
+                    session.active_source = None
                 try:
-                    if "source" in locals() and source:
+                    if source is not None:
                         source.close()
                 except Exception:
                     pass
@@ -301,21 +589,40 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                 )
                 session.metrics.reconnect_count += 1
                 logger.info(
-                    f"reconnecting {session.session_id} attempt {reconnect_attempt} delay {delay}s"
+                    "reconnecting %s attempt %s delay %ss code=%s",
+                    session.session_id,
+                    reconnect_attempt,
+                    delay,
+                    session.last_safe_error_code,
                 )
-                time.sleep(delay)
+                if session.stop_token.wait(delay):
+                    break
             elif not session.stop_token.is_set():
-                session.state = SourceState.disconnected
                 break
 
-        session.state = SourceState.stopped if session.stop_token.is_set() else session.state
+        if session.stop_token.is_set():
+            session.state = SourceState.stopped
+            if session.inference_status == "running":
+                session.inference_status = "stopped"
         if session.state not in (SourceState.failed, SourceState.stopped):
+            session.state = SourceState.stopped
+    finally:
+        session.capture_loop_running = False
+        session.camera_opened = False
+        session.active_source = None
+        _single_source_limit.release()
+        if session.stop_token.is_set():
             session.state = SourceState.stopped
 
 
 def create_session(config: CameraSourceConfig) -> LiveSession:
     session_id = str(uuid.uuid4())
     session = LiveSession(session_id=session_id, config=config, state=SourceState.testing)
+    if config.source_type == "webcam":
+        try:
+            session.camera_index = _parse_webcam_index(config.identifier)
+        except Exception:
+            session.camera_index = None
     with _sessions_lock:
         _sessions[session_id] = session
     return session
@@ -339,13 +646,29 @@ def start_session(session_id: str, detector: ObjectDetector) -> LiveSession:
         if session.state in (
             SourceState.monitoring,
             SourceState.connected,
+            SourceState.connecting,
             SourceState.reconnecting,
         ):
             raise ValueError("already monitoring")
         if session.thread and session.thread.is_alive():
             raise ValueError("already running")
         session.stop_token.clear()
-        session.state = SourceState.monitoring
+        session.frames_captured = 0
+        session.frames_processed = 0
+        session.preview_frames_emitted = 0
+        session.stopped_at = None
+        session.last_frame_timestamp = 0.0
+        session.last_processed_timestamp = 0.0
+        session.processed_timestamps.clear()
+        session.preview_timestamps.clear()
+        session.camera_opened = False
+        session.capture_loop_running = False
+        session.camera_backend = None
+        session.last_safe_error_code = None
+        session.inference_status = "not_started"
+        session.error = None
+        session.metrics = LiveMetrics()
+        session.state = SourceState.connecting
         session.thread = threading.Thread(target=_run_live, args=(session, detector), daemon=True)
         session.thread.start()
     return session
@@ -357,9 +680,22 @@ def stop_session(session_id: str) -> LiveSession:
         raise KeyError(f"session {session_id} not found")
     session.stop_token.set()
     if session.thread and session.thread.is_alive():
-        session.thread.join(timeout=5)
+        session.thread.join(timeout=2)
+    if session.thread and session.thread.is_alive():
+        source = session.active_source
+        if source is not None:
+            try:
+                source.close()
+            except Exception:
+                pass
+        session.thread.join(timeout=3)
     session.state = SourceState.stopped
+    session.stopped_at = time.time()
     session.health = HealthState.unknown
+    session.camera_opened = False
+    session.capture_loop_running = False
+    if session.inference_status == "running":
+        session.inference_status = "stopped"
     try:
         while not session.preview_queue.empty():
             session.preview_queue.get_nowait()
@@ -374,5 +710,11 @@ def delete_session(session_id: str) -> None:
         if sess:
             sess.stop_token.set()
             if sess.thread and sess.thread.is_alive():
+                sess.thread.join(timeout=2)
+            if sess.thread and sess.thread.is_alive() and sess.active_source is not None:
+                try:
+                    sess.active_source.close()
+                except Exception:
+                    pass
                 sess.thread.join(timeout=2)
             _sessions.pop(session_id, None)

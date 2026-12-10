@@ -18,6 +18,11 @@ class RtspStreamInput(InputSource):
         self.timeout_ms = timeout_ms
         self.cap: cv2.VideoCapture | None = None
         self._meta: VideoMetadata | None = None
+        self.backend_name = None
+
+    @property
+    def camera_opened(self) -> bool:
+        return self.cap is not None and self.cap.isOpened()
 
     def open(self) -> None:
         logger.info("Attempting to open stream [REDACTED]")

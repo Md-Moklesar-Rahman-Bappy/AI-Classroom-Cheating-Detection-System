@@ -10,6 +10,7 @@ use App\Models\ExamSession;
 use App\Models\ModelVersion;
 use App\Models\VideoAsset;
 use App\Services\AiServiceClient;
+use App\Services\LiveSessionSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -136,15 +137,21 @@ class AnalysisJobController extends Controller
     public function show(AnalysisJob $analysisJob)
     {
         $this->authorize('view', $analysisJob);
-        $analysisJob->load(['session', 'videoAsset', 'modelVersion', 'events.evidences', 'metrics']);
-        // Auto-sync if remote job exists and not completed
+        $analysisJob->load(['session', 'videoAsset', 'modelVersion', 'events.evidences', 'metrics', 'cameraSource']);
+        // Auto-sync if remote job exists and not completed. Live streams use
+        // the live health/events endpoints, never recorded-job progress.
         if ($analysisJob->remote_job_id && ! in_array($analysisJob->status, ['completed', 'failed', 'cancelled'])) {
             try {
                 $client = app(AiServiceClient::class);
-                $remote = $client->getJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
-                $analysisJob->update(['remote_status' => $remote['status'] ?? null, 'remote_progress' => $remote['progress_percent'] ?? null]);
-                if (isset($remote['progress_percent']) && $remote['progress_percent'] != $analysisJob->progress_percent) {
-                    $analysisJob->update(['progress_percent' => $remote['progress_percent']]);
+                if ($analysisJob->isLiveStream()) {
+                    app(LiveSessionSyncService::class)->syncLiveJob($analysisJob, $client);
+                    $analysisJob->load(['events.evidences', 'metrics']);
+                } else {
+                    $remote = $client->getJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
+                    $analysisJob->update(['remote_status' => $remote['status'] ?? null, 'remote_progress' => $remote['progress_percent'] ?? null]);
+                    if (isset($remote['progress_percent']) && $remote['progress_percent'] != $analysisJob->progress_percent) {
+                        $analysisJob->update(['progress_percent' => $remote['progress_percent']]);
+                    }
                 }
             } catch (\Throwable $e) {
             }
@@ -165,6 +172,17 @@ class AnalysisJobController extends Controller
             }
 
             return back()->withErrors(['job' => $reason]);
+        }
+        if ($analysisJob->isLiveStream()) {
+            try {
+                $result = app(LiveSessionSyncService::class)->syncLiveJob($analysisJob, $client);
+                $meta = $result['metadata'] ?? [];
+                AuditHelper::log('live_job_synced', 'analysis_job', (string) $analysisJob->id, 'success', ['frames_captured' => $meta['frames_captured'] ?? null, 'frames_processed' => $meta['frames_processed'] ?? null, 'events_imported' => $result['events_imported'] ?? 0]);
+
+                return back()->with('success', 'Synced live monitoring: '.($meta['frames_captured'] ?? 0).' captured, '.($meta['frames_processed'] ?? 0).' processed, '.($result['events_imported'] ?? 0).' new events.');
+            } catch (\Throwable $e) {
+                return back()->withErrors(['sync' => $e->getMessage()]);
+            }
         }
         try {
             $remote = $client->getJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
@@ -192,12 +210,26 @@ class AnalysisJobController extends Controller
         try {
             if ($analysisJob->remote_job_id) {
                 try {
-                    $client->cancelJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
+                    if ($analysisJob->isLiveStream()) {
+                        $client->stopLiveSession($analysisJob->remote_job_id, $analysisJob->correlation_id);
+                    } else {
+                        $client->cancelJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
+                    }
                 } catch (\Throwable $e) {
                     Log::warning('Remote cancel failed, still cancelling locally', ['job_id' => $analysisJob->id, 'error' => $e->getMessage()]);
                 }
             }
-            $analysisJob->update(['status' => 'cancelled', 'progress_percent' => 100]);
+            if ($analysisJob->isLiveStream()) {
+                $analysisJob->update(['completed_at' => $analysisJob->completed_at ?? now()]);
+                try {
+                    app(LiveSessionSyncService::class)->syncLiveJob($analysisJob, $client);
+                } catch (\Throwable $e) {
+                    Log::warning('Live sync on cancel failed', ['job_id' => $analysisJob->id, 'error' => $e->getMessage()]);
+                }
+                $analysisJob->update(['status' => 'cancelled', 'remote_status' => 'stopped', 'completed_at' => $analysisJob->completed_at ?? now()]);
+            } else {
+                $analysisJob->update(['status' => 'cancelled', 'progress_percent' => 100]);
+            }
             AuditHelper::log('job_cancelled', 'analysis_job', (string) $analysisJob->id);
 
             return back()->with('success', 'Job cancelled');

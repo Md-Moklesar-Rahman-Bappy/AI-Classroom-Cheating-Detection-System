@@ -40,7 +40,7 @@ class AiServiceClient
         $this->retryDelayMs = config('ai.ai_service.retry_delay_ms');
     }
 
-    private function client(string $correlationId): PendingRequest
+    private function client(string $correlationId, bool $retry = true): PendingRequest
     {
         $client = Http::baseUrl($this->baseUrl)
             ->timeout($this->timeout)
@@ -48,10 +48,12 @@ class AiServiceClient
             ->withHeaders([
                 'X-Correlation-Id' => $correlationId,
                 'Accept' => 'application/json',
-            ])
-            ->retry($this->retryAttempts, $this->retryDelayMs, function ($exception, $request) {
+            ]);
+        if ($retry) {
+            $client = $client->retry($this->retryAttempts, $this->retryDelayMs, function ($exception, $request) {
                 return $exception instanceof ConnectionException;
             });
+        }
         if ($this->token && $this->token !== 'dev-token-change-me') {
             $client = $client->withToken($this->token);
         }
@@ -287,11 +289,49 @@ class AiServiceClient
     public function proxyLivePreview(string $sessionId, ?string $correlationId = null)
     {
         $correlationId = $correlationId ?? (string) Str::uuid();
-        $response = $this->client($correlationId)->withOptions(['stream' => true])->get("/api/v1/live/{$sessionId}/preview");
+        // MJPEG is an infinite stream: never buffer it with body() and never
+        // apply the short JSON timeout/retry policy. Stream chunk-by-chunk
+        // to the browser and stop when the client disconnects.
+        $response = $this->client($correlationId, false)
+            ->connectTimeout($this->connectTimeout)
+            ->withHeaders(['Accept' => 'multipart/x-mixed-replace'])
+            ->withOptions([
+                'stream' => true,
+                'timeout' => 0,
+                'read_timeout' => 0,
+                'curl' => [CURLOPT_NOSIGNAL => 1],
+            ])
+            ->get("/api/v1/live/{$sessionId}/preview");
         if ($response->failed()) {
             throw new AiServiceException($this->redact($response->body()), $response->status());
         }
 
-        return response($response->body(), 200)->header('Content-Type', $response->header('Content-Type') ?? 'multipart/x-mixed-replace; boundary=frame');
+        $body = $response->toPsrResponse()->getBody();
+        $contentType = $response->header('Content-Type') ?? 'multipart/x-mixed-replace; boundary=frame';
+
+        return response()->stream(function () use ($body) {
+            try {
+                while (!$body->eof()) {
+                    if (connection_aborted()) {
+                        break;
+                    }
+                    $chunk = $body->read(8192);
+                    if ($chunk === '' || $chunk === false) {
+                        break;
+                    }
+                    echo $chunk;
+                    if (ob_get_level() > 0) {
+                        @ob_flush();
+                    }
+                    flush();
+                }
+            } finally {
+                $body->close();
+            }
+        }, 200, [
+            'Content-Type' => $contentType,
+            'Cache-Control' => 'no-cache, no-store',
+            'X-Accel-Buffering' => 'no',
+        ]);
     }
 }

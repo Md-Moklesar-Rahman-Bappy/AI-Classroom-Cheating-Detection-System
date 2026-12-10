@@ -5,6 +5,7 @@ from enum import Enum
 class SourceState(str, Enum):
     unconfigured = "unconfigured"
     testing = "testing"
+    connecting = "connecting"
     connected = "connected"
     monitoring = "monitoring"
     reconnecting = "reconnecting"
@@ -42,3 +43,15 @@ class CameraSourceConfig:
             raise ValueError(f"unsupported source_type {self.source_type}")
         if self.source_type in ("rtsp", "http") and "://" not in self.identifier:
             raise ValueError("Invalid stream URL: must contain ://")
+        if self.source_type == "webcam":
+            raw = str(self.identifier).strip()
+            try:
+                idx = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "Invalid webcam identifier: must be a non-negative camera index (usually 0)"
+                )
+            if idx < 0:
+                raise ValueError(
+                    "Invalid webcam identifier: must be a non-negative camera index (usually 0)"
+                )

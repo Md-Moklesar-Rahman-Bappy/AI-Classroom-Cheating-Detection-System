@@ -1,5 +1,14 @@
 # Known Limitations
 
+## Live monitoring (2026-12-10 hotfix)
+- Live metrics are only as available as the AI session: if a live job is stopped while the AI service is unreachable, the report honestly shows "not synced / Unavailable" with the recorded reason instead of numbers. Use Sync Status after the AI service recovers; sessions are in-memory in the AI service, so an AI-service restart loses unsynced counters/events.
+- The live events endpoint returns the most recent 20 events for dashboard polling; `LiveSessionSyncService` imports those. Very long sessions with >20 events between syncs can miss earlier events in the local report (polling/sync during the session imports incrementally because imports dedupe by remote event id).
+- Preview FPS is windowed from actual emitted parts and reads 0.0 until at least 2 parts have been emitted to a consumer; it is not the camera's nominal FPS.
+- First-frame latency on this host was several seconds (DSHOW open + estimator build); during warm-up the dashboard now truthfully shows connecting/frames-receiving/preview-unavailable rather than healthy monitoring.
+- MJPEG bytes and the Laravel streaming proxy are verified by automated tests and an endpoint-level runtime run; a human-observed browser preview through Apache on the production host is still recommended before release use.
+- `progress_percent` remains 0 in the database for live jobs (column default, not null-able); all live presentations ignore it and show Monitoring/runtime counters instead. Do not reintroduce percent rendering for `live_stream`.
+- Simultaneous camera use by browsers/Teams/Zoom can still block the webcam; the UI now surfaces `camera_busy`/`camera_no_frames` with remediation text, but the operator must close other camera apps and restart monitoring.
+
 ## Phase 2
 - No tracking (ByteTrack/DeepSORT in Phase 4)
 - No behavior events (looking left/right/back, leaving seat) and no temporal rules until Phase 4

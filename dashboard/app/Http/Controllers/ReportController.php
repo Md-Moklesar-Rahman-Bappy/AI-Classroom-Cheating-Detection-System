@@ -73,18 +73,24 @@ class ReportController extends Controller
     public function show(AnalysisJob $analysisJob)
     {
         $this->authorizeReport($analysisJob);
-        $analysisJob->load(['session.room', 'videoAsset', 'modelVersion', 'events.evidences', 'events.reviewDecisions', 'events.incidentGroup', 'metrics', 'session']);
+        $analysisJob->load(['session.room', 'videoAsset', 'modelVersion', 'events.evidences', 'events.reviewDecisions', 'events.incidentGroup', 'metrics', 'session', 'cameraSource']);
+        $liveReport = $analysisJob->isLiveStream() ? $analysisJob->liveReportData() : null;
+        $reviewDecisionCount = $analysisJob->events->sum(fn ($e) => $e->reviewDecisions->count());
+        $evidenceCount = $analysisJob->events->sum(fn ($e) => $e->evidences->count());
         AuditHelper::log('report_viewed', 'analysis_job', (string) $analysisJob->id, 'success');
 
-        return view('reports.show', compact('analysisJob'));
+        return view('reports.show', compact('analysisJob', 'liveReport', 'reviewDecisionCount', 'evidenceCount'));
     }
 
     public function download(AnalysisJob $analysisJob)
     {
         $this->authorizeReport($analysisJob);
-        $analysisJob->load(['session', 'videoAsset', 'modelVersion', 'events', 'metrics']);
+        $analysisJob->load(['session', 'videoAsset', 'modelVersion', 'events.reviewDecisions', 'events.evidences', 'metrics', 'cameraSource']);
+        $liveReport = $analysisJob->isLiveStream() ? $analysisJob->liveReportData() : null;
+        $reviewDecisionCount = $analysisJob->events->sum(fn ($e) => $e->reviewDecisions->count());
+        $evidenceCount = $analysisJob->events->sum(fn ($e) => $e->evidences->count());
         AuditHelper::log('report_downloaded', 'analysis_job', (string) $analysisJob->id, 'success');
-        $html = view('reports.pdf', compact('analysisJob'))->render();
+        $html = view('reports.pdf', compact('analysisJob', 'liveReport', 'reviewDecisionCount', 'evidenceCount'))->render();
         if (class_exists(Pdf::class)) {
             $pdf = Pdf::loadHTML($html);
 

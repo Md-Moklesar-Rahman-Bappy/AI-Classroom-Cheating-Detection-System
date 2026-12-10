@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 class AnalysisJob extends Model
 {
@@ -36,5 +37,123 @@ class AnalysisJob extends Model
     public function metrics()
     {
         return $this->hasOne(ProcessingMetric::class, 'analysis_job_id');
+    }
+
+    public function cameraSource()
+    {
+        return $this->belongsTo(CameraSource::class, 'camera_source_id');
+    }
+
+    public function isLiveStream(): bool
+    {
+        return $this->source_type === 'live_stream';
+    }
+
+    /** Display label for a live job. Live streams are indefinite: no percent progress. */
+    public function monitoringStatusLabel(): string
+    {
+        if ($this->status === 'failed' || $this->remote_status === 'failed') {
+            return 'Failed';
+        }
+        if (in_array($this->status, ['cancelled', 'completed'], true) || in_array($this->remote_status, ['stopped', 'cancelled'], true)) {
+            return 'Stopped';
+        }
+        if (in_array($this->status, ['processing', 'queued', 'pending'], true) || $this->remote_status === 'monitoring') {
+            return 'Monitoring';
+        }
+
+        return ucfirst((string) ($this->remote_status ?: $this->status));
+    }
+
+    public function liveCameraSourceLabel(): string
+    {
+        if ($this->relationLoaded('cameraSource') && $this->cameraSource) {
+            return trim($this->cameraSource->name.' ('.$this->cameraSource->source_type.')');
+        }
+        $config = is_array($this->config) ? $this->config : [];
+        $sourceType = $config['source_type'] ?? $this->camera_source_id ?? null;
+        $identifier = $config['identifier'] ?? null;
+        if ($identifier === null || $identifier === '') {
+            return 'Not recorded';
+        }
+        if (in_array($sourceType, ['rtsp', 'http'], true) && is_string($identifier)) {
+            $parts = parse_url($identifier);
+            if ($parts && ! empty($parts['host'])) {
+                return ($parts['scheme'] ?? $sourceType).'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '').' [credentials redacted]';
+            }
+
+            return 'Stream source [redacted]';
+        }
+        if (($sourceType ?? null) === 'webcam' || ctype_digit((string) $identifier)) {
+            return 'Webcam #'.trim((string) $identifier);
+        }
+
+        return (string) $identifier;
+    }
+
+    /**
+     * Source-aware live metrics for reports. Values come only from a real
+     * synced snapshot (remote_output_metadata) or ProcessingMetric rows;
+     * frames_processed=0 yields null fps/latency rather than invented data.
+     */
+    public function liveReportData(): array
+    {
+        $meta = is_array($this->remote_output_metadata) ? $this->remote_output_metadata : [];
+        $metrics = $this->relationLoaded('metrics') ? $this->metrics : $this->metrics()->first();
+        $framesCaptured = isset($meta['frames_captured']) ? (int) $meta['frames_captured'] : null;
+        $framesProcessed = isset($meta['frames_processed']) ? (int) $meta['frames_processed'] : null;
+        $safeError = $meta['safe_error_code'] ?? null;
+
+        $unavailableReason = null;
+        if ($framesCaptured === null && $framesProcessed === null) {
+            $unavailableReason = 'Live metrics have not been synced from the AI service yet. Open the live session or use Sync after stopping monitoring.';
+            if ($this->failure_reason) {
+                $unavailableReason .= ' Recorded reason: '.$this->failure_reason;
+            }
+        } elseif (($framesCaptured ?? 0) === 0) {
+            $unavailableReason = 'No frames were captured during this live session.';
+            if ($safeError) {
+                $unavailableReason .= ' Safe error code: '.$safeError.'.';
+            }
+        } elseif (($framesProcessed ?? 0) === 0) {
+            $unavailableReason = 'Frames were captured but none completed AI processing.';
+            if ($safeError) {
+                $unavailableReason .= ' Safe error code: '.$safeError.'.';
+            }
+        }
+
+        $startedAt = $this->started_at;
+        $stoppedAt = null;
+        if (! empty($meta['stopped_at'])) {
+            $stoppedAt = Carbon::parse($meta['stopped_at']);
+        } elseif (in_array($this->status, ['cancelled', 'completed'], true)) {
+            $stoppedAt = $this->completed_at;
+        }
+        $durationSeconds = $meta['duration_seconds'] ?? null;
+        if ($durationSeconds === null && $startedAt && $stoppedAt) {
+            $durationSeconds = round($startedAt->diffInSeconds($stoppedAt), 3);
+        }
+
+        return [
+            'monitoring_status' => $this->monitoringStatusLabel(),
+            'camera_source' => $this->liveCameraSourceLabel(),
+            'started_at' => $startedAt,
+            'stopped_at' => $stoppedAt,
+            'duration_seconds' => $durationSeconds !== null ? (float) $durationSeconds : null,
+            'frames_captured' => $framesCaptured,
+            'frames_processed' => $framesProcessed,
+            'processing_fps' => $meta['processing_fps'] ?? $metrics?->processing_fps,
+            'preview_fps' => $meta['preview_fps'] ?? null,
+            'latency_ms' => $meta['latency_ms'] ?? $metrics?->detection_latency_ms,
+            'alert_latency_ms' => $meta['alert_latency_ms'] ?? $metrics?->end_to_end_alert_latency_ms,
+            'last_frame_timestamp' => $meta['last_frame_timestamp'] ?? null,
+            'last_frame_age_seconds' => $meta['last_frame_age_seconds'] ?? null,
+            'dropped_frames' => $meta['dropped_frames'] ?? $metrics?->dropped_frames,
+            'reconnect_count' => $meta['reconnect_count'] ?? $metrics?->reconnect_count,
+            'inference_status' => $meta['inference_status'] ?? null,
+            'safe_error_code' => $safeError,
+            'unavailable_reason' => $unavailableReason,
+            'synced_at' => $meta['synced_at'] ?? null,
+        ];
     }
 }

@@ -56,12 +56,14 @@ def test_stop_token_respected():
     mock_detector.detect = fake_detect
     start_session(session.session_id, mock_detector)
     time.sleep(0.3)
-    assert get_session(session.session_id).state in (
+    state_before_stop = get_session(session.session_id).state
+    stop_session(session.session_id)
+    assert state_before_stop in (
+        SourceState.connecting,
         SourceState.monitoring,
         SourceState.connected,
         SourceState.reconnecting,
     )
-    stop_session(session.session_id)
     time.sleep(0.2)
     assert get_session(session.session_id).state == SourceState.stopped
     assert get_session(session.session_id).stop_token.is_set()
@@ -103,7 +105,13 @@ def test_reconnect_logic_bounded_delay():
 
         mock_get.return_value = FailingSource()
         start_session(session.session_id, mock_detector)
-        time.sleep(0.6)
+        # Thread first builds the orientation estimator, which can take a
+        # few seconds; poll instead of assuming a fixed startup time.
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if get_session(session.session_id).metrics.reconnect_count >= 1:
+                break
+            time.sleep(0.1)
         sess = get_session(session.session_id)
         assert sess.metrics.reconnect_count >= 1
         stop_session(session.session_id)

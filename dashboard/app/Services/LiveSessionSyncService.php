@@ -1,0 +1,187 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AnalysisJob;
+use App\Models\DetectionEvent;
+use App\Models\ProcessingMetric;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+
+class LiveSessionSyncService
+{
+    private const TYPE_MAP = [
+        'Mobile Phone Detected' => 'D2',
+        'Person Detected' => 'D1',
+        'Multiple Persons Detected' => 'D3',
+        'Repeated Looking Left' => 'B1',
+        'Looking Left' => 'B1',
+        'Repeated Looking Right' => 'B2',
+        'Looking Right' => 'B2',
+        'Looking Backward' => 'B3',
+        'Leaving Seat' => 'B4',
+        'Possible Seat Departure' => 'B4',
+        'Excessive Head Movement' => 'B5',
+        'Normal' => 'S1',
+        'Insufficient Evidence' => 'S2',
+        'Tracking Lost' => 'S3',
+    ];
+
+    private const VALID_CODES = ['D1', 'D2', 'D3', 'B1', 'B2', 'B3', 'B4', 'B5', 'S1', 'S2', 'S3'];
+
+    /**
+     * Sync a live_stream job from the AI live health/events endpoints.
+     * Only real values returned by the AI service are stored; nothing is
+     * invented when the remote session reports no frames/metrics.
+     *
+     * @return array{synced: bool, events_imported: int, metadata: array|null}
+     */
+    public function syncLiveJob(AnalysisJob $job, ?AiServiceClient $client = null): array
+    {
+        if (! $job->isLiveStream() || ! $job->remote_job_id) {
+            return ['synced' => false, 'events_imported' => 0, 'metadata' => null];
+        }
+        $client = $client ?: app(AiServiceClient::class);
+        $health = $client->getLiveHealth($job->remote_job_id, $job->correlation_id);
+        $diagnostics = is_array($health['diagnostics'] ?? null) ? $health['diagnostics'] : [];
+        $metrics = is_array($health['metrics'] ?? null) ? $health['metrics'] : [];
+
+        $framesCaptured = (int) ($diagnostics['frames_captured'] ?? $metrics['frames_captured'] ?? 0);
+        $framesProcessed = (int) ($diagnostics['frames_processed'] ?? $metrics['frames_processed'] ?? 0);
+        $processingFps = (float) ($diagnostics['processing_fps'] ?? $metrics['processing_fps'] ?? $metrics['fps'] ?? 0);
+        $previewFps = (float) ($diagnostics['preview_fps'] ?? $metrics['preview_fps'] ?? 0);
+        $latencyMs = (float) ($metrics['latency_ms'] ?? 0);
+        $alertLatencyMs = (float) ($metrics['alert_latency_ms'] ?? 0);
+
+        $startedAt = $job->started_at;
+        $stoppedAt = null;
+        if (! empty($diagnostics['stopped_at'])) {
+            $stoppedAt = now()->createFromTimestamp((float) $diagnostics['stopped_at']);
+        } elseif (in_array($job->status, ['cancelled', 'completed', 'failed'], true) && $job->completed_at) {
+            $stoppedAt = $job->completed_at;
+        } elseif (! empty($diagnostics['started_at']) && ($health['state'] ?? null) === 'stopped') {
+            $stoppedAt = now();
+        }
+        $durationSeconds = ($startedAt && $stoppedAt && $stoppedAt->gt($startedAt))
+            ? round($startedAt->diffInSeconds($stoppedAt), 3)
+            : null;
+        if ($durationSeconds === null && ! empty($diagnostics['started_at']) && $stoppedAt) {
+            $durationSeconds = round($stoppedAt->timestamp - (float) $diagnostics['started_at'], 3);
+        }
+
+        $eventsImported = 0;
+        try {
+            $eventsPayload = $client->getLiveEvents($job->remote_job_id, $job->correlation_id);
+            $eventsImported = $this->importEvents($job, is_array($eventsPayload['events'] ?? null) ? $eventsPayload['events'] : []);
+            $remoteEventsTotal = (int) ($eventsPayload['total'] ?? $eventsImported);
+        } catch (\Throwable $e) {
+            Log::warning('Live event sync failed', ['job_id' => $job->id, 'error' => $e->getMessage()]);
+            $remoteEventsTotal = null;
+        }
+
+        $metadata = [
+            'source' => 'live_stream',
+            'live_session_id' => $job->remote_job_id,
+            'state' => $health['state'] ?? null,
+            'health' => $health['health'] ?? null,
+            'display_status' => $diagnostics['display_status'] ?? null,
+            'camera_opened' => (bool) ($diagnostics['camera_opened'] ?? false),
+            'capture_running' => (bool) ($diagnostics['capture_running'] ?? $diagnostics['capture_loop_running'] ?? false),
+            'camera_backend' => $diagnostics['camera_backend'] ?? null,
+            'camera_index' => $diagnostics['camera_index'] ?? null,
+            'frames_captured' => $framesCaptured,
+            'frames_processed' => $framesProcessed,
+            'processing_fps' => $framesProcessed > 0 ? $processingFps : null,
+            'preview_fps' => $previewFps > 0 ? $previewFps : null,
+            'preview_frames_emitted' => (int) ($diagnostics['preview_frames_emitted'] ?? 0),
+            'latency_ms' => $framesProcessed > 0 && $latencyMs > 0 ? $latencyMs : null,
+            'alert_latency_ms' => $alertLatencyMs > 0 ? $alertLatencyMs : null,
+            'dropped_frames' => (int) ($metrics['dropped_frames'] ?? 0),
+            'reconnect_count' => (int) ($metrics['reconnect_count'] ?? 0),
+            'last_frame_timestamp' => $diagnostics['last_frame_timestamp'] ?? ($health['last_frame_time'] ?? null),
+            'last_frame_age_seconds' => $diagnostics['last_frame_age_seconds'] ?? null,
+            'inference_status' => $diagnostics['inference_status'] ?? null,
+            'safe_error_code' => $diagnostics['safe_error_code'] ?? $diagnostics['last_safe_error_code'] ?? $health['last_safe_error_code'] ?? null,
+            'started_at' => $startedAt?->toIso8601String(),
+            'stopped_at' => $stoppedAt?->toIso8601String(),
+            'duration_seconds' => $durationSeconds,
+            'events_total_remote' => $remoteEventsTotal,
+            'events_imported' => $eventsImported,
+            'synced_at' => now()->toIso8601String(),
+        ];
+
+        ProcessingMetric::updateOrCreate(
+            ['analysis_job_id' => $job->id],
+            [
+                'source_fps' => null,
+                'processing_fps' => $metadata['processing_fps'],
+                'detection_latency_ms' => $metadata['latency_ms'],
+                'end_to_end_alert_latency_ms' => $metadata['alert_latency_ms'],
+                'dropped_frames' => $metadata['dropped_frames'],
+                'reconnect_count' => $metadata['reconnect_count'],
+                'job_duration_seconds' => $durationSeconds,
+            ]
+        );
+
+        $update = [
+            'remote_output_metadata' => $metadata,
+            'remote_status' => $health['state'] ?? $job->remote_status,
+        ];
+        if (($health['state'] ?? null) === 'monitoring' || ($health['state'] ?? null) === 'connected') {
+            $update['remote_status'] = 'monitoring';
+        }
+        $job->update($update);
+        $job->setRelation('metrics', $job->metrics()->first());
+        $job->remote_output_metadata = $metadata;
+
+        return ['synced' => true, 'events_imported' => $eventsImported, 'metadata' => $metadata];
+    }
+
+    private function importEvents(AnalysisJob $job, array $events): int
+    {
+        $hasRemoteEventId = Schema::hasColumn('detection_events', 'remote_event_id');
+        $imported = 0;
+        foreach ($events as $ev) {
+            if (! is_array($ev)) {
+                continue;
+            }
+            $raw = (string) ($ev['event_type'] ?? $ev['event_code'] ?? 'S2');
+            $code = self::TYPE_MAP[$raw] ?? (in_array($raw, self::VALID_CODES, true) ? $raw : 'S2');
+            $remoteEventId = $ev['event_id'] ?? null;
+            if ($remoteEventId !== null && $hasRemoteEventId) {
+                $exists = DetectionEvent::where('analysis_job_id', $job->id)
+                    ->where('remote_event_id', (string) $remoteEventId)->exists();
+                if ($exists) {
+                    continue;
+                }
+            }
+            $dup = DetectionEvent::where('analysis_job_id', $job->id)
+                ->where('event_type', $code)
+                ->where('temporary_track_id', (int) ($ev['track_id'] ?? 0))
+                ->where('started_at_frame', $ev['start_frame'] ?? null)
+                ->exists();
+            if ($dup) {
+                continue;
+            }
+            $event = DetectionEvent::create([
+                'exam_session_id' => $job->exam_session_id,
+                'analysis_job_id' => $job->id,
+                'model_version_id' => $job->model_version_id,
+                'source_type' => 'live_stream',
+                'temporary_track_id' => (int) ($ev['track_id'] ?? 0),
+                'event_type' => $code,
+                'event_status' => 'ended',
+                'started_at_frame' => $ev['start_frame'] ?? null,
+                'ended_at_frame' => $ev['end_frame'] ?? null,
+                'evidence_available' => false,
+                'review_status' => 'pending',
+            ]);
+            if ($remoteEventId !== null && $hasRemoteEventId) {
+                $event->forceFill(['remote_event_id' => (string) $remoteEventId])->save();
+            }
+            $imported++;
+        }
+
+        return $imported;
+    }
+}

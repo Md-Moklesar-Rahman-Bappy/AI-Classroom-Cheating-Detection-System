@@ -1,3 +1,4 @@
+import queue
 import time
 import uuid
 
@@ -18,6 +19,9 @@ router = APIRouter()
 _detector = None
 _audit_log = []
 
+PREVIEW_CONTENT_TYPE = "multipart/x-mixed-replace; boundary=frame"
+_PREVIEW_WAIT_SECONDS = 0.25
+
 
 def set_detector(detector):
     global _detector
@@ -28,8 +32,6 @@ def require_auth(request: Request):
     token = request.headers.get("Authorization")
     expected = settings.ai_service_token
     if not expected or expected == "dev-token-change-me":
-        # Dev sentinel disables enforcement locally, but fail closed in
-        # production: never serve live APIs with a default/missing token.
         if settings.environment == "production":
             raise HTTPException(status_code=503, detail="AI service token is not configured")
         return True
@@ -50,19 +52,43 @@ def _audit(action: str, session_id: str, request: Request):
     )
 
 
+def mjpeg_frames(sess):
+    """Yield only real JPEG parts. Never emit placeholder/empty JPEGs."""
+    while True:
+        if sess.stop_token.is_set() or sess.state in (SourceState.stopped, SourceState.failed):
+            return
+        try:
+            jpeg = sess.preview_queue.get(timeout=_PREVIEW_WAIT_SECONDS)
+        except queue.Empty:
+            continue
+        sess.preview_frames_emitted += 1
+        preview_ts = getattr(sess, "preview_timestamps", None)
+        if preview_ts is not None:
+            try:
+                preview_ts.append(time.time())
+            except Exception:
+                pass
+        yield (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n"
+            b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n"
+        )
+
+
 @router.post("/live/start")
 def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
     if _detector is None or not _detector.is_loaded():
         raise HTTPException(status_code=503, detail="Model not loaded")
     source_type = payload.get("source_type", "webcam")
     identifier = payload.get("identifier", "0")
-    if not identifier:
+    if identifier is None or (isinstance(identifier, str) and not identifier.strip()):
         raise HTTPException(status_code=422, detail="identifier required")
     if source_type not in ("webcam", "rtsp", "http", "test", "test_source", "test_stream"):
         raise HTTPException(status_code=422, detail="unsupported source_type")
+    identifier = str(identifier)
     if len(identifier) > 500:
         raise HTTPException(status_code=422, detail="identifier too long")
-    config = CameraSourceConfig(source_type=source_type, identifier=str(identifier))
+    config = CameraSourceConfig(source_type=source_type, identifier=identifier)
     try:
         config.validate()
     except ValueError as e:
@@ -71,7 +97,15 @@ def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
     active = [
         s
         for s in sessions
-        if s.state in (SourceState.monitoring, SourceState.connected, SourceState.reconnecting)
+        if s.state
+        in (
+            SourceState.monitoring,
+            SourceState.connected,
+            SourceState.connecting,
+            SourceState.reconnecting,
+        )
+        and s.thread
+        and s.thread.is_alive()
     ]
     if len(active) >= 1:
         raise HTTPException(status_code=409, detail="single-source limit: already monitoring")
@@ -85,6 +119,7 @@ def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
         "session_id": session.session_id,
         "status": session.state.value,
         "source_type": source_type,
+        "diagnostics": session.diagnostics_snapshot(),
     }
 
 
@@ -114,6 +149,7 @@ def live_health(session_id: str, request: Request, auth=Depends(require_auth)):
     sess = get_session(session_id)
     if not sess:
         raise HTTPException(status_code=404, detail="session not found")
+    diagnostics = sess.diagnostics_snapshot()
     return {
         "session_id": session_id,
         "state": sess.state.value,
@@ -121,11 +157,19 @@ def live_health(session_id: str, request: Request, auth=Depends(require_auth)):
         "last_frame_time": sess.last_frame_timestamp,
         "metrics": {
             "fps": sess.metrics.fps,
+            "processing_fps": diagnostics.get("processing_fps", 0.0),
+            "preview_fps": diagnostics.get("preview_fps", 0.0),
             "latency_ms": sess.metrics.latency_ms,
+            "alert_latency_ms": sess.metrics.alert_latency_ms,
             "frame_count": sess.metrics.frame_count,
+            "frames_captured": sess.frames_captured,
+            "frames_processed": sess.frames_processed,
+            "dropped_frames": sess.metrics.dropped_frames,
             "reconnect_count": sess.metrics.reconnect_count,
         },
+        "diagnostics": diagnostics,
         "error": sess.error,
+        "last_safe_error_code": sess.last_safe_error_code,
     }
 
 
@@ -167,21 +211,14 @@ def live_preview(session_id: str, request: Request, auth=Depends(require_auth)):
     if sess.state not in (
         SourceState.monitoring,
         SourceState.connected,
+        SourceState.connecting,
         SourceState.degraded,
         SourceState.reconnecting,
     ):
         raise HTTPException(status_code=409, detail="not monitoring")
 
-    def mjpeg_gen():
-        while True:
-            try:
-                jpeg = sess.preview_queue.get(timeout=5)
-                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
-            except Exception:
-                # Send placeholder if no frame
-                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + b"\xff\xd8\xff\xd9" + b"\r\n"
-                time.sleep(0.5)
-            if sess.state == SourceState.stopped:
-                break
-
-    return StreamingResponse(mjpeg_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        mjpeg_frames(sess),
+        media_type=PREVIEW_CONTENT_TYPE,
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )

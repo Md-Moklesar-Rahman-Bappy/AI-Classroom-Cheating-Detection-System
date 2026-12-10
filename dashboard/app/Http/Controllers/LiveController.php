@@ -9,6 +9,7 @@ use App\Models\ExamSession;
 use App\Models\ModelVersion;
 use App\Services\AiServiceClient;
 use App\Services\AiServiceException;
+use App\Services\LiveSessionSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -31,6 +32,9 @@ class LiveController extends Controller
             'source_type' => 'required|in:webcam,rtsp,http,test,test_source',
             'identifier' => 'required|string|max:500',
         ]);
+        if ($request->source_type === 'webcam' && ! preg_match('/^\d+$/', trim($request->identifier))) {
+            return back()->withErrors(['identifier' => 'Webcam identifier must be a non-negative camera index (usually 0).'])->withInput();
+        }
         $user = auth()->user();
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator'])) {
             abort(403, 'Forbidden - insufficient role');
@@ -113,10 +117,17 @@ class LiveController extends Controller
             // Idempotent: if already stopped, still mark local as stopped
             Log::warning('Live stop failed, still marking stopped', ['session_id' => $sessionId, 'error' => $e->getMessage()]);
         }
-        // Update local job if exists
+        // Update local job if exists, syncing real live metrics/events first
+        // (session counters remain available after stop in the AI service).
         $job = AnalysisJob::where('remote_job_id', $sessionId)->first();
         if ($job) {
-            $job->update(['status' => 'cancelled', 'remote_status' => 'stopped']);
+            $job->update(['completed_at' => $job->completed_at ?? now()]);
+            try {
+                app(LiveSessionSyncService::class)->syncLiveJob($job, $client);
+            } catch (\Throwable $e) {
+                Log::warning('Live metric sync on stop failed; report will show metrics unavailable', ['job_id' => $job->id, 'error' => $e->getMessage()]);
+            }
+            $job->update(['status' => 'cancelled', 'remote_status' => 'stopped', 'completed_at' => $job->completed_at ?? now()]);
         }
         AuditHelper::log('live_stop', 'exam_session', $sessionId, 'success', ['correlation_id' => $correlationId]);
 
@@ -128,6 +139,11 @@ class LiveController extends Controller
         $user = auth()->user();
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
+        }
+        try {
+            Str::uuid($sessionId);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'invalid session_id'], 422);
         }
         try {
             $data = $client->getLiveHealth($sessionId);
@@ -145,6 +161,11 @@ class LiveController extends Controller
             abort(403);
         }
         try {
+            Str::uuid($sessionId);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'invalid session_id'], 422);
+        }
+        try {
             $data = $client->getLiveEvents($sessionId);
 
             return response()->json($data);
@@ -159,11 +180,20 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        // Proxy MJPEG from AI service with auth, never expose credentials
+        try {
+            Str::uuid($sessionId);
+        } catch (\Throwable $e) {
+            abort(422, 'invalid session_id');
+        }
+        // Proxy MJPEG from AI service with auth, never expose credentials.
+        // Streamed chunk-by-chunk in AiServiceClient::proxyLivePreview().
         try {
             $response = $client->proxyLivePreview($sessionId);
 
             return $response;
+        } catch (AiServiceException $e) {
+            $status = in_array($e->statusCode, [401, 404, 409, 422], true) ? $e->statusCode : 503;
+            abort($status, 'Preview unavailable');
         } catch (\Throwable $e) {
             abort(503, 'Preview unavailable');
         }

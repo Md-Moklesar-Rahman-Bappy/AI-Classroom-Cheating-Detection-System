@@ -33,7 +33,7 @@
 <div class="col-6 col-md-3">
 <label for="identifier" class="form-label" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);font-weight:600">Identifier <span class="text-danger" aria-hidden="true">*</span></label>
 <input id="identifier" type="text" name="identifier" class="form-control focus-ring" value="{{ old('identifier','0') }}" required placeholder="0 for webcam" aria-describedby="identifierHelp">
-<div id="identifierHelp" class="form-text" style="font-size:11px">Never expose credentials — identifier only.</div>
+<div id="identifierHelp" class="form-text" style="font-size:11px">Never expose credentials — identifier only. Webcam index is usually 0 on this PC; close other camera apps (browser, Teams, Zoom) before starting.</div>
 </div>
 </div>
 <div class="d-flex flex-column flex-sm-row gap-2 align-items-sm-center mt-3">

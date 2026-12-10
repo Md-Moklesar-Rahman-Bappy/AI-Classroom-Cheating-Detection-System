@@ -85,7 +85,12 @@
                 @php
                     $reviewLabel = $job->events_count === 0 ? 'No events' : ($job->pending_events_count > 0 ? 'Pending review' : 'Reviewed');
                     $reviewClass = $job->events_count === 0 ? 'bg-light text-dark' : ($job->pending_events_count > 0 ? 'bg-warning text-dark' : 'bg-success');
-                    $hasReport = in_array($job->status, ['completed', 'failed'], true);
+                    $hasReport = in_array($job->status, ['completed', 'failed'], true) || $job->source_type === 'live_stream';
+                    $isLiveStream = $job->source_type === 'live_stream';
+                    $statusClass = $isLiveStream
+                        ? ($job->status === 'failed' ? 'bg-danger' : ($job->status === 'processing' ? 'bg-primary' : 'bg-secondary'))
+                        : ($job->status === 'completed' ? 'bg-success' : ($job->status === 'failed' ? 'bg-danger' : 'bg-warning text-dark'));
+                    $statusLabel = $isLiveStream ? $job->monitoringStatusLabel() : $job->status;
                 @endphp
                 <tr>
                     <td class="text-muted" style="font-variant-numeric:tabular-nums">{{ $jobs->firstItem() + $i }}</td>
@@ -93,7 +98,7 @@
                     <td>{{ $job->session->name ?? 'Not assigned' }}@if($job->session?->room)<div class="text-muted" style="font-size:11px">{{ $job->session->room->name }}</div>@endif</td>
                     <td><span class="badge bg-light text-dark border status-badge">{{ $job->source_type }}</span></td>
                     <td>{{ $job->modelVersion ? trim(($job->modelVersion->name ?? '').' '.($job->modelVersion->version ?? '')) : 'Not assigned' }}</td>
-                    <td><span class="badge @if($job->status=="completed") bg-success @elseif($job->status=="failed") bg-danger @else bg-warning text-dark @endif status-badge">{{ $job->status }}</span>@if($job->status==="failed" && $job->failure_reason)<div class="text-danger" style="font-size:11px;max-width:180px" title="{{ $job->failure_reason }}">{{ Str::limit($job->failure_reason, 60) }}</div>@endif</td>
+                    <td><span class="badge {{ $statusClass }} status-badge">{{ $statusLabel }}</span>@if($job->status === 'failed' && $job->failure_reason)<div class="text-danger" style="font-size:11px;max-width:180px" title="{{ $job->failure_reason }}">{{ Str::limit($job->failure_reason, 60) }}</div>@endif</td>
                     <td><span class="badge {{ $reviewClass }} border status-badge">{{ $reviewLabel }}</span> <span class="text-muted" style="font-size:11px">({{ $job->events_count }} events)</span></td>
                     <td class="text-muted" style="font-size:12px;white-space:nowrap">{{ $job->completed_at?->format('Y-m-d H:i') ?? ($job->failed_at?->format('Y-m-d H:i') ?? '—') }}</td>
                     <td style="white-space:nowrap">
@@ -116,12 +121,13 @@
         @foreach($jobs as $i => $job)
             @php
                 $reviewLabel = $job->events_count === 0 ? 'No events' : ($job->pending_events_count > 0 ? 'Pending review' : 'Reviewed');
-                $hasReport = in_array($job->status, ['completed', 'failed'], true);
+                $hasReport = in_array($job->status, ['completed', 'failed'], true) || $job->source_type === 'live_stream';
+                $statusClass = $job->status === 'completed' ? 'bg-success' : ($job->status === 'failed' ? 'bg-danger' : 'bg-warning text-dark');
             @endphp
             <div class="card p-3 mb-2">
                 <div class="d-flex justify-content-between gap-2">
                     <span class="fw-semibold">#{{ $job->id }} — {{ $job->session->name ?? 'Not assigned' }}</span>
-                    <span class="badge @if($job->status=="completed") bg-success @elseif($job->status=="failed") bg-danger @else bg-warning text-dark @endif status-badge">{{ $job->status }}</span>
+                    <span class="badge {{ $statusClass }} status-badge">{{ $job->status }}</span>
                 </div>
                 <div class="text-muted mt-1" style="font-size:12px">{{ $job->source_type }} • {{ $job->modelVersion?->name ?? 'No model' }} {{ $job->modelVersion?->version ?? '' }} • {{ $reviewLabel }} ({{ $job->events_count }} events)</div>
                 <div class="text-muted" style="font-size:12px">{{ $job->completed_at?->format('Y-m-d H:i') ?? ($job->failed_at?->format('Y-m-d H:i') ?? 'Not completed') }}</div>
