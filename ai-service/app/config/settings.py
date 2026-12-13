@@ -22,6 +22,19 @@ class Settings(BaseSettings):
     evidence_dir: str = "evidence"
     output_dir: str = "outputs"
     storage_dir: str = "storage"
+    # Durable recorded-job store (SQLite, stdlib only): remote job ids,
+    # correlation/dashboard ids and statuses survive an AI-service restart.
+    # Set JOB_STORE_PATH="" to fall back to the in-memory repository
+    # (development/tests only; state is then lost on restart).
+    job_store_path: str = "storage/jobs.db"
+    # "async" (default): POST /jobs/recorded persists the job, returns its
+    # remote id immediately and processes it in a background task; Laravel
+    # polls GET /jobs/{id} as it already does. "sync" restores the legacy
+    # process-inside-the-request behaviour (rollback switch).
+    job_processing_mode: str = "async"
+    # On startup, re-enqueue persisted queued/pending jobs and reset jobs
+    # interrupted mid-processing back to queued for reprocessing.
+    job_recovery_on_startup: bool = True
     max_upload_mb: int = 500
     event_cooldown_frames: int = 30
     enable_evidence: bool = True

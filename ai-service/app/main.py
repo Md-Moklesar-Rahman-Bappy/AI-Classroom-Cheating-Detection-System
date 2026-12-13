@@ -19,8 +19,8 @@ from .events.repository import InMemoryEventRepository
 from .evidence.manager import EvidenceManager
 from .inputs.recorded import RecordedVideoInput
 from .inputs.scheduler import FrameScheduler
-from .jobs.repository import InMemoryJobRepository
-from .jobs.service import RecordedAnalysisService
+from .jobs.repository import InMemoryJobRepository, SqliteJobRepository
+from .jobs.service import RecordedAnalysisService, recover_interrupted_jobs
 from .metrics.collector import MetricsCollector
 from .rendering.renderer import BoundingBoxRenderer
 
@@ -54,7 +54,15 @@ def startup():
         set_detector(None)
         set_live_detector(None)
     try:
-        job_repo = InMemoryJobRepository()
+        if settings.job_store_path:
+            try:
+                job_repo = SqliteJobRepository.for_path(settings.job_store_path)
+                logger.info(f"Durable job store enabled: {settings.job_store_path}")
+            except Exception as e:
+                logger.error(f"Durable job store failed ({e}); falling back to in-memory jobs")
+                job_repo = InMemoryJobRepository()
+        else:
+            job_repo = InMemoryJobRepository()
         event_repo = InMemoryEventRepository()
         evidence_mgr = EvidenceManager(settings.evidence_dir, enabled=settings.enable_evidence)
         if _detector is not None and _detector.is_loaded():
@@ -113,6 +121,10 @@ def startup():
             )
             set_jobs_service(_service)
             logger.info("Recorded analysis service ready")
+            if settings.job_recovery_on_startup:
+                recovered = recover_interrupted_jobs(job_repo, _service.process_job_safely)
+                if recovered:
+                    logger.info(f"Startup recovery re-enqueued {len(recovered)} job(s)")
         else:
             logger.warning("Detector not loaded, job service disabled")
     except Exception as e:

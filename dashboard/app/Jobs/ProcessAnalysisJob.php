@@ -347,7 +347,9 @@ class ProcessAnalysisJob implements ShouldQueue
                 }
                 $job->update(['remote_job_id' => $remoteId, 'submission_status' => AnalysisJob::SUBMISSION_SUBMITTED, 'status' => 'processing', 'remote_status' => strtoupper($result['status'] ?? 'PROCESSING'), 'progress_percent' => $result['progress_percent'] ?? 10, 'correlation_id' => $correlationId]);
                 AuditHelper::log('job_remote_created', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $result['status'] ?? 'processing', 'correlation_id' => $correlationId]);
-                // Poll for completion (AI service processes synchronously, but we poll to sync)
+                // Poll for completion. The AI service now acknowledges
+                // submissions asynchronously, so a still-processing remote
+                // job is normal here and must not fall through to sync.
                 $attempts = 0;
                 while ($attempts < 30) {
                     if (! app()->environment('testing')) {
@@ -383,6 +385,20 @@ class ProcessAnalysisJob implements ShouldQueue
                 if ($finalStatus === 'failed') {
                     $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $final['failure_reason'] ?? 'AI processing failed (remote)', 'failed_at' => now(), 'progress_percent' => 100, 'remote_output_metadata' => $final]);
                     AuditHelper::log('job_remote_failed', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'failure_reason' => $final['failure_reason'] ?? 'unknown']);
+
+                    return;
+                }
+                if ($finalStatus !== 'completed') {
+                    // Remote job still processing after the poll budget
+                    // (expected for long videos under async processing).
+                    // Stay in processing and resume via the already-
+                    // submitted recovery path instead of syncing a partial
+                    // result and falsely marking the job completed.
+                    $job->update(['status' => 'processing', 'remote_status' => strtoupper((string) $finalStatus), 'remote_progress' => $final['progress_percent'] ?? $job->remote_progress, 'progress_percent' => $final['progress_percent'] ?? $job->progress_percent]);
+                    AuditHelper::log('job_submission_waiting', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $finalStatus, 'correlation_id' => $correlationId]);
+                    if (! app()->environment('testing')) {
+                        static::dispatch($job->id, $correlationId)->delay(now()->addSeconds(15));
+                    }
 
                     return;
                 }

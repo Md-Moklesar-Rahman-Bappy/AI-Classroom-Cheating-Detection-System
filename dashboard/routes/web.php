@@ -56,6 +56,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('camera-sources/{camera_source}', [CameraSourceController::class, 'destroy'])->name('camera-sources.destroy')->middleware('role:system_admin,exam_admin');
     Route::post('camera-sources/{id}/restore', [CameraSourceController::class, 'restore'])->name('camera-sources.restore')->middleware('role:system_admin,exam_admin');
     Route::post('video-assets/{id}/restore', [VideoAssetController::class, 'restore'])->name('video-assets.restore')->middleware('role:system_admin,exam_admin');
+    Route::get('video-assets/{id}/recover', [VideoAssetController::class, 'recoverPage'])->name('video-assets.recover')->middleware('role:system_admin,exam_admin');
+    Route::post('video-assets/{id}/replace-file', [VideoAssetController::class, 'replaceFile'])->name('video-assets.replace-file')->middleware('role:system_admin,exam_admin');
     Route::resource('video-assets', VideoAssetController::class)->only(['index', 'create', 'store', 'show', 'edit', 'update', 'destroy']);
     Route::post('analysis-jobs/{id}/restore', [AnalysisJobController::class, 'restore'])->name('analysis-jobs.restore');
     Route::resource('analysis-jobs', AnalysisJobController::class)->only(['index', 'create', 'store', 'show', 'edit', 'update', 'destroy']);

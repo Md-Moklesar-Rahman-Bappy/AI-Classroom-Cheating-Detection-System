@@ -77,7 +77,8 @@ class VideoAsset extends Model
     {
         return 'Physical video file is missing or empty on the server (expected: '
             .$this->physicalPath()
-            .'). This video cannot be analyzed. Please re-upload the video file '
-            .'from Video Assets > Upload Video, then create a new analysis job.';
+            .'). This video cannot be analyzed. An administrator can recover the original '
+            .'recording in place via Recover file (Video Assets detail or Trash); '
+            .'linked jobs, evidence and reviews are preserved.';
     }
 }

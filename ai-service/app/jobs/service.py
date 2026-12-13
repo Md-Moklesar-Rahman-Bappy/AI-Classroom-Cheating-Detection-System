@@ -1,4 +1,5 @@
 import hashlib
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -65,6 +66,60 @@ def _checksum_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def recover_interrupted_jobs(repo: JobRepository, process_job) -> list[str]:
+    """Restart recovery for persisted jobs (see durable-store design doc).
+
+    Terminal jobs are left untouched. Jobs still ``queued``/``pending`` are
+    re-enqueued. Jobs found ``processing``/``cancelling`` were interrupted by
+    the previous process dying: they are reset to ``queued`` (counters
+    cleared; the state machine has no processing->queued edge, so this
+    recovery reset is applied directly and recorded via ``update``) and
+    reprocessed from the start — processing is deterministic over the
+    stored input file, and Laravel-side sync is idempotent by remote event
+    id. Jobs whose input file no longer exists are marked ``failed`` with
+    an explicit reason instead of being silently dropped.
+
+    ``process_job`` runs each recovered job on its own daemon thread; the
+    service's processing lock serializes actual detector work.
+    """
+    recovered: list[str] = []
+    for job in list(repo.list_all()):
+        if job.status in (JobStatus.completed, JobStatus.failed, JobStatus.cancelled):
+            continue
+        if not job.input_path or not Path(job.input_path).exists():
+            try:
+                job.transition(JobStatus.failed)
+            except Exception:
+                job.status = JobStatus.failed
+                job.finished_at = time.time()
+            job.failure_reason = (
+                "Input video missing when the AI service restarted; "
+                "job cannot be recovered. Re-submit the analysis."
+            )
+            repo.update(job)
+            logger.error(f"recovery: job {job.job_id} input missing, marked failed")
+            continue
+        if job.status in (JobStatus.processing, JobStatus.cancelling):
+            job.status = JobStatus.queued
+            job.started_at = None
+            job.finished_at = None
+            job.frames_processed = 0
+            job.frames_skipped = 0
+            job.detection_invocations = 0
+            job.event_count = 0
+            job.progress_percent = 0.0
+            job.failure_reason = None
+            job.cancel_requested = False
+        repo.update(job)
+        thread = threading.Thread(
+            target=process_job, args=(job.job_id,), daemon=True, name=f"recover-{job.job_id}"
+        )
+        thread.start()
+        recovered.append(job.job_id)
+        logger.info(f"recovery: re-enqueued job {job.job_id} (status was {job.status.value})")
+    return recovered
+
+
 class RecordedAnalysisService:
     def __init__(
         self,
@@ -124,6 +179,24 @@ class RecordedAnalysisService:
             default_cooldown_seconds=5.0,
         )
         self.suppressed_duplicates: dict[str, int] = {}
+        # Serialize recorded processing: the single loaded detector is not
+        # used concurrently, and background submissions queue on this lock
+        # instead of competing (or being lost) when several arrive at once.
+        self._processing_lock = threading.Lock()
+
+    def process_job_safely(self, job_id: str) -> None:
+        """Background-safe wrapper: process one job, never raise.
+
+        ``process()`` already marks the job failed and logs before
+        re-raising; background entry points (and startup recovery) use this
+        wrapper so a failure cannot kill a worker thread silently without
+        the job record reflecting it.
+        """
+        with self._processing_lock:
+            try:
+                self.process(job_id)
+            except Exception as e:
+                logger.error(f"background processing for job {job_id} ended with error: {e}")
 
     def _validate_upload(self, temp_path: Path, original_filename: str) -> None:
         ext = Path(original_filename).suffix.lower()

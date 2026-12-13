@@ -48,6 +48,9 @@ def test_repository_lookup_by_correlation_and_dashboard_id():
 
 def test_duplicate_submission_returns_existing_remote_job():
     corr = str(uuid.uuid4())
+    # Unique per run: with a durable store persisting across suite runs, a
+    # fixed dashboard id could resolve to a job from an earlier run.
+    dash_id = f"dash-{uuid.uuid4().hex[:12]}"
     tmp = Path(tempfile.gettempdir()) / "idem_submission.mp4"
     make_video(tmp, 3)
     with TestClient(app) as client:
@@ -59,7 +62,7 @@ def test_duplicate_submission_returns_existing_remote_job():
                     files={"file": ("idem.mp4", f, "video/mp4")},
                     data={
                         "correlation_id": corr,
-                        "dashboard_job_id": "4242",
+                        "dashboard_job_id": dash_id,
                         "file_size": str(tmp.stat().st_size),
                     },
                     headers={"X-Correlation-Id": corr},
@@ -83,6 +86,7 @@ def test_duplicate_submission_returns_existing_remote_job():
 
 def test_by_correlation_lookup_recovers_remote_job_and_404s_for_unknown():
     corr = str(uuid.uuid4())
+    dash_id = f"dash-{uuid.uuid4().hex[:12]}"
     tmp = Path(tempfile.gettempdir()) / "by_corr_lookup.mp4"
     make_video(tmp, 3)
     with TestClient(app) as client:
@@ -90,7 +94,7 @@ def test_by_correlation_lookup_recovers_remote_job_and_404s_for_unknown():
             resp = client.post(
                 "/api/v1/jobs/recorded",
                 files={"file": ("bycorr.mp4", f, "video/mp4")},
-                data={"correlation_id": corr, "dashboard_job_id": "4343"},
+                data={"correlation_id": corr, "dashboard_job_id": dash_id},
                 headers={"X-Correlation-Id": corr},
             )
         assert resp.status_code == 200
@@ -99,7 +103,7 @@ def test_by_correlation_lookup_recovers_remote_job_and_404s_for_unknown():
         found = client.get(f"/api/v1/jobs/by-correlation/{corr}")
         assert found.status_code == 200
         assert found.json()["job_id"] == job_id
-        assert found.json()["dashboard_job_id"] == "4343"
+        assert found.json()["dashboard_job_id"] == dash_id
 
         missing = client.get(f"/api/v1/jobs/by-correlation/{uuid.uuid4()}")
         assert missing.status_code == 404

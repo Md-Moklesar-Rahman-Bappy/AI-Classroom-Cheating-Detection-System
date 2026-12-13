@@ -2,7 +2,16 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 
 from ..config.settings import settings
 from ..core.logging import get_logger
@@ -41,6 +50,21 @@ def require_token(request: Request):
     _require_token(request.headers.get("Authorization"))
 
 
+def _dispatch_processing(service, job_id: str, background_tasks: BackgroundTasks) -> None:
+    """Run recorded processing according to ``job_processing_mode``.
+
+    ``async`` (default): the response is sent as soon as the job is
+    persisted and the remote id is known; processing continues in a
+    background task (serialized by the service processing lock) and Laravel
+    observes progress through the existing poll endpoints. ``sync`` keeps
+    the legacy process-inside-the-request behaviour as a rollback switch.
+    """
+    if str(settings.job_processing_mode).lower() == "sync":
+        service.process_job_safely(job_id)
+    else:
+        background_tasks.add_task(service.process_job_safely, job_id)
+
+
 def _find_existing_job(service, dashboard_job_id: str | None, correlation_id: str | None):
     """Find a previously accepted job by its stable idempotency keys.
 
@@ -66,6 +90,7 @@ def _find_existing_job(service, dashboard_job_id: str | None, correlation_id: st
 @router.post("/jobs/recorded")
 async def create_recorded_job(
     request: Request,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     original_filename: str = Form(None),
     mime_type: str = Form(None),
@@ -112,7 +137,12 @@ async def create_recorded_job(
             "status": existing.status.value,
             "progress_percent": existing.progress_percent,
             "failure_reason": existing.failure_reason,
-            "correlation_id": corr,
+            # Report the correlation actually stored for this job, not the
+            # request's: a retry may carry a fresh correlation id while the
+            # stored mapping (the one reconciliation lookups resolve) is the
+            # original. Echoing the request value would ack a mapping that
+            # by-correlation cannot resolve.
+            "correlation_id": existing.correlation_id or corr,
         }
     tmp = None
     try:
@@ -156,10 +186,11 @@ async def create_recorded_job(
         job.correlation_id = corr
         if dashboard_job_id:
             job.dashboard_job_id = str(dashboard_job_id)
-        try:
-            service.process(job.job_id)
-        except Exception as e:
-            logger.error(f"job {job.job_id} processing error: {e} correlation_id={corr}")
+        # Persist the idempotency keys before acknowledging so the remote
+        # job is findable by correlation id even if this process restarts
+        # before or during processing (durable store; no-op cost in-memory).
+        service.job_repo.update(job)
+        _dispatch_processing(service, job.job_id, background_tasks)
         job = service.job_repo.get(job.job_id)
         return {
             "job_id": job.job_id,
@@ -245,16 +276,18 @@ def cancel_job(job_id: str, service=Depends(get_service), auth=Depends(require_t
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: str, service=Depends(get_service), auth=Depends(require_token)):
+def retry_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    service=Depends(get_service),
+    auth=Depends(require_token),
+):
     job = service.job_repo.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     try:
         new_job = service.retry(job_id)
-        try:
-            service.process(new_job.job_id)
-        except Exception as e:
-            logger.error(f"retry job {new_job.job_id} failed: {e}")
+        _dispatch_processing(service, new_job.job_id, background_tasks)
         new_job = service.job_repo.get(new_job.job_id)
         return {"job_id": new_job.job_id, "status": new_job.status.value}
     except ValueError as e:

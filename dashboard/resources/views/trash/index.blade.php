@@ -120,6 +120,9 @@
                         @else
                             <button type="button" class="btn btn-sm btn-success" disabled title="{{ $item['restore_blocker'] }}">Restore</button>
                         @endif
+                        @if(($item['type'] ?? '') === 'VideoAsset' && ($item['restore_category'] ?? '') === 'missing_file')
+                            <a href="{{ route('video-assets.recover', $item['id']) }}" class="btn btn-sm btn-primary focus-ring" aria-label="Recover missing file for {{ $item['label'] }} {{ $item['id'] }}">Recover file</a>
+                        @endif
                         @if($canForce)
                             @if($item['permanent_blocker'])
                                 <button type="button" class="btn btn-sm btn-outline-danger" disabled title="{{ $item['permanent_blocker'] }}">Delete restricted</button>
@@ -148,6 +151,9 @@
                 <div class="d-flex gap-1 mt-2 flex-wrap">
                     @if($item['recoverable'])
                         <form method="POST" action="{{ route('trash.restore', $item['id']) }}?type={{ $item['type'] }}" class="d-inline" data-confirm-restore="{{ $item['label'] }} {{ $item['id'] }}">@csrf<button type="submit" class="btn btn-sm btn-success focus-ring">Restore</button></form>
+                    @endif
+                    @if(($item['type'] ?? '') === 'VideoAsset' && ($item['restore_category'] ?? '') === 'missing_file')
+                        <a href="{{ route('video-assets.recover', $item['id']) }}" class="btn btn-sm btn-primary focus-ring">Recover file</a>
                     @endif
                     @if($canForce && ! $item['permanent_blocker'])
                         <form method="POST" action="{{ route('trash.force', $item['id']) }}?type={{ $item['type'] }}" class="d-inline" data-confirm-force>@csrf<button type="submit" class="btn btn-sm btn-danger focus-ring">Delete permanently</button></form>
