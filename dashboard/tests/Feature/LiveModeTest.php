@@ -4,6 +4,7 @@ use App\Models\AnalysisJob;
 use App\Models\ExamSession;
 use App\Models\ModelVersion;
 use App\Models\User;
+use Database\Seeders\ModelVersionSeeder;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
@@ -17,11 +18,16 @@ beforeEach(function () {
 });
 
 test('local webcam or test stream start', function () {
+    // Seed a ModelVersion so the local job FK resolves and the true success
+    // path (AI start -> local job -> redirect to live.show) is exercised.
+    // Without it the insert fails and only the error redirect would be hit.
+    $this->seed(ModelVersionSeeder::class);
     $admin = User::whereHas('roles', fn ($q) => $q->where('name', 'system_admin'))->first();
     $session = ExamSession::create(['name' => 'LiveTest', 'status' => 'pending', 'created_by' => $admin->id]);
     Http::fake(['*' => Http::response(['session_id' => (string) Str::uuid(), 'status' => 'monitoring'], 200)]);
     $response = $this->actingAs($admin)->post(route('live.start'), ['exam_session_id' => $session->id, 'source_type' => 'test', 'identifier' => 'test']);
     $response->assertRedirect();
+    expect(AnalysisJob::where('source_type', 'live_stream')->where('exam_session_id', $session->id)->exists())->toBeTrue();
 });
 
 test('invalid URL', function () {
@@ -149,4 +155,25 @@ test('dashboard recovery', function () {
     $response = $this->actingAs($admin)->get(route('live.index'));
     $response->assertStatus(200);
     $response->assertSee('Live Surveillance');
+});
+
+test('start failure after AI accepts session stops the orphaned AI session', function () {
+    // No ModelVersion is seeded in this test DB, so the local AnalysisJob
+    // insert falls back to model_version_id=1 and fails its FK constraint
+    // AFTER the AI service has already started the live session. The
+    // controller must stop the remote session so it does not hold the
+    // single-source slot (and the physical camera) forever.
+    $admin = User::whereHas('roles', fn ($q) => $q->where('name', 'system_admin'))->first();
+    $session = ExamSession::create(['name' => 'LiveOrphan', 'status' => 'pending', 'created_by' => $admin->id]);
+    $aiSessionId = (string) Str::uuid();
+    Http::fake([
+        '*/live/start' => Http::response(['session_id' => $aiSessionId, 'status' => 'monitoring'], 200),
+        '*/live/*/stop' => Http::response(['session_id' => $aiSessionId, 'status' => 'stopped'], 200),
+    ]);
+
+    $response = $this->actingAs($admin)->post(route('live.start'), ['exam_session_id' => $session->id, 'source_type' => 'webcam', 'identifier' => '0']);
+
+    $response->assertSessionHasErrors('live');
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/stop') && str_contains($request->url(), $aiSessionId));
+    expect(AnalysisJob::where('source_type', 'live_stream')->count())->toBe(0);
 });

@@ -47,6 +47,7 @@ class LiveController extends Controller
         }
 
         $correlationId = (string) Str::uuid();
+        $aiSessionId = null;
         try {
             $payload = [
                 'source_type' => $request->source_type,
@@ -54,7 +55,8 @@ class LiveController extends Controller
                 'session_name' => 'live-'.$request->exam_session_id,
             ];
             $result = $client->createLiveSession($payload, $correlationId);
-            $sessionId = $result['session_id'] ?? (string) Str::uuid();
+            $aiSessionId = $result['session_id'] ?? null;
+            $sessionId = $aiSessionId ?? (string) Str::uuid();
             // Create local job record for live session
             $job = AnalysisJob::create([
                 'exam_session_id' => $request->exam_session_id,
@@ -73,12 +75,18 @@ class LiveController extends Controller
 
             return redirect()->route('live.show', $sessionId)->with('success', 'Monitoring started (session '.$sessionId.')');
         } catch (AiServiceException $e) {
+            $this->stopOrphanedAiSession($client, $aiSessionId, $correlationId);
             if ($e->statusCode === 409) {
                 return back()->withErrors(['live' => 'Single-source limit: already monitoring'])->withInput();
             }
 
             return back()->withErrors(['live' => 'AI service error: '.substr($e->getMessage(), 0, 200)])->withInput();
         } catch (\Throwable $e) {
+            // The AI session may already be running (started above) while a
+            // later local step (job create / audit) failed. Stop it so an
+            // orphaned session does not block the single-source limit forever.
+            $this->stopOrphanedAiSession($client, $aiSessionId, $correlationId);
+
             return back()->withErrors(['live' => 'Failed to start monitoring: '.substr($e->getMessage(), 0, 200)])->withInput();
         }
     }
@@ -196,6 +204,27 @@ class LiveController extends Controller
             abort($status, 'Preview unavailable');
         } catch (\Throwable $e) {
             abort(503, 'Preview unavailable');
+        }
+    }
+
+    /**
+     * Best-effort cleanup: if the AI session was started but a later local
+     * step failed, stop the remote session so it does not hold the
+     * single-source slot (and the physical camera) indefinitely.
+     */
+    private function stopOrphanedAiSession(AiServiceClient $client, ?string $aiSessionId, string $correlationId): void
+    {
+        if (! $aiSessionId) {
+            return;
+        }
+        try {
+            $client->stopLiveSession($aiSessionId, $correlationId);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to stop orphaned AI live session after local start failure', [
+                'session_id' => $aiSessionId,
+                'correlation_id' => $correlationId,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 }
