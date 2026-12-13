@@ -146,10 +146,10 @@
         </div>
         <div class="sidebar-footer">
             <div class="user-card mb-2">
-                <div class="avatar" aria-hidden="true">{{ strtoupper(substr(Auth::user()->name ?? "U",0,1)) }}</div>
+                <div class="avatar" aria-hidden="true">{{ strtoupper(substr($navUser?->name ?? "U",0,1)) }}</div>
                 <div class="user-meta" style="min-width:0;flex:1">
-                    <div class="user-name truncate">{{ Auth::user()->name ?? "User" }}</div>
-                    <div class="user-role truncate">{{ Auth::user()->roles->first()?->description ?? Auth::user()->roles->first()?->name ?? "No Role Assigned" }}</div>
+                    <div class="user-name truncate">{{ $navUser?->name ?? "User" }}</div>
+                    <div class="user-role truncate">{{ $navUser?->roles->first()?->description ?? $navUser?->roles->first()?->name ?? "No Role Assigned" }}</div>
                 </div>
                 <div class="dropdown">
                     <a class="btn btn-sm" href="#" data-bs-toggle="dropdown" aria-label="User menu" style="color:var(--color-sidebar-muted)"><i class="bi bi-three-dots-vertical" aria-hidden="true"></i></a>
