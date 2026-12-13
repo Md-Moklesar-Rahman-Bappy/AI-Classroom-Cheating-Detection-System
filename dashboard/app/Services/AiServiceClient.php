@@ -314,19 +314,48 @@ class AiServiceClient
         return $response->json();
     }
 
+    public function mjpegChunks(callable $reader, callable $isEof, callable $isAborted, int $maxIdleAttempts = 5, ?callable $idleSleep = null): iterable
+    {
+        $idleAttempts = 0;
+        while (true) {
+            if ($isAborted()) {
+                break;
+            }
+            try {
+                $chunk = $reader();
+            } catch (\Throwable) {
+                $chunk = '';
+            }
+            if ($chunk === '' || $chunk === false) {
+                if ($isEof()) {
+                    break;
+                }
+                $idleAttempts++;
+                if ($idleAttempts > $maxIdleAttempts) {
+                    break;
+                }
+                if ($idleSleep !== null) {
+                    $idleSleep();
+                } else {
+                    usleep(20000);
+                }
+                continue;
+            }
+            $idleAttempts = 0;
+            yield $chunk;
+        }
+    }
+
     public function proxyLivePreview(string $sessionId, ?string $correlationId = null)
     {
         $correlationId = $correlationId ?? (string) Str::uuid();
-        // MJPEG is an infinite stream: never buffer it with body() and never
-        // apply the short JSON timeout/retry policy. Stream chunk-by-chunk
-        // to the browser and stop when the client disconnects.
         $response = $this->client($correlationId, false)
             ->connectTimeout($this->connectTimeout)
             ->withHeaders(['Accept' => 'multipart/x-mixed-replace'])
             ->withOptions([
                 'stream' => true,
                 'timeout' => 0,
-                'read_timeout' => 0,
+                'read_timeout' => 2,
                 'curl' => [CURLOPT_NOSIGNAL => 1],
             ])
             ->get("/api/v1/live/{$sessionId}/preview");
@@ -338,15 +367,15 @@ class AiServiceClient
         $contentType = $response->header('Content-Type') ?? 'multipart/x-mixed-replace; boundary=frame';
 
         return response()->stream(function () use ($body) {
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(0);
+            }
             try {
-                while (! $body->eof()) {
-                    if (connection_aborted()) {
-                        break;
-                    }
-                    $chunk = $body->read(8192);
-                    if ($chunk === '' || $chunk === false) {
-                        break;
-                    }
+                foreach ($this->mjpegChunks(
+                    fn () => $body->read(8192),
+                    fn () => (bool) $body->eof(),
+                    fn () => connection_aborted(),
+                ) as $chunk) {
                     echo $chunk;
                     if (ob_get_level() > 0) {
                         @ob_flush();
@@ -358,6 +387,23 @@ class AiServiceClient
             }
         }, 200, [
             'Content-Type' => $contentType,
+            'Cache-Control' => 'no-cache, no-store',
+            'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    public function getLiveFrame(string $sessionId, ?string $correlationId = null)
+    {
+        $correlationId = $correlationId ?? (string) Str::uuid();
+        $response = $this->client($correlationId, false)
+            ->withHeaders(['Accept' => 'image/jpeg'])
+            ->get("/api/v1/live/{$sessionId}/frame");
+        if ($response->failed()) {
+            throw new AiServiceException($this->redact($response->body()), $response->status());
+        }
+
+        return response($response->body(), 200, [
+            'Content-Type' => 'image/jpeg',
             'Cache-Control' => 'no-cache, no-store',
             'X-Accel-Buffering' => 'no',
         ]);

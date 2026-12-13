@@ -193,12 +193,34 @@ class LiveController extends Controller
         } catch (\Throwable $e) {
             abort(422, 'invalid session_id');
         }
-        // Proxy MJPEG from AI service with auth, never expose credentials.
-        // Streamed chunk-by-chunk in AiServiceClient::proxyLivePreview().
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         try {
             $response = $client->proxyLivePreview($sessionId);
 
             return $response;
+        } catch (AiServiceException $e) {
+            $status = in_array($e->statusCode, [401, 404, 409, 422], true) ? $e->statusCode : 503;
+            abort($status, 'Preview unavailable');
+        } catch (\Throwable $e) {
+            abort(503, 'Preview unavailable');
+        }
+    }
+
+    public function frame(Request $request, string $sessionId, AiServiceClient $client)
+    {
+        $user = auth()->user();
+        if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
+            abort(403);
+        }
+        try {
+            Str::uuid($sessionId);
+        } catch (\Throwable $e) {
+            abort(422, 'invalid session_id');
+        }
+        try {
+            return $client->getLiveFrame($sessionId);
         } catch (AiServiceException $e) {
             $status = in_array($e->statusCode, [401, 404, 409, 422], true) ? $e->statusCode : 503;
             abort($status, 'Preview unavailable');

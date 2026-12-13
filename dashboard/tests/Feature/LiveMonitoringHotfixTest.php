@@ -266,3 +266,110 @@ test('recorded report regression keeps percent progress and metrics', function (
         ->assertSee('11')
         ->assertDontSee('Webcam #0');
 });
+
+function stoppedLiveJobWithRealMetrics($test): AnalysisJob
+{
+    return makeLiveJob($test, [
+        'status' => 'cancelled', 'remote_status' => 'stopped',
+        'completed_at' => now(),
+        'remote_output_metadata' => [
+            'frames_captured' => 389, 'frames_processed' => 389,
+            'processing_fps' => 12.453582177003526, 'preview_fps' => 2.5325460507764643,
+            'preview_frames_emitted' => 4, 'preview_delivery_status' => 'ended',
+            'latency_ms' => 64.80979919433594, 'alert_latency_ms' => null,
+            'last_frame_timestamp' => now()->timestamp, 'last_frame_age_seconds' => 0.95,
+            'duration_seconds' => 32.661, 'safe_error_code' => null,
+            'inference_status' => 'stopped', 'display_status' => 'monitoring_stopped',
+            'person_detections' => 0, 'phone_detections' => 0,
+            'frames_with_person' => 0, 'frames_with_phone' => 0,
+            'tracks_seen' => 0, 'orientation_method' => 'hybrid-v1',
+            'synced_at' => now()->toIso8601String(),
+        ],
+    ]);
+}
+
+test('stopped live job detail shows Stopped and live sync fields not recorded submission', function () {
+    $job = stoppedLiveJobWithRealMetrics($this);
+    ProcessingMetric::create(['analysis_job_id' => $job->id, 'processing_fps' => 12.453582177003526, 'detection_latency_ms' => 64.80979919433594]);
+
+    $this->actingAs($this->admin)->get(route('analysis-jobs.show', $job))
+        ->assertStatus(200)
+        ->assertSee('Stopped')
+        ->assertSee('Start Acknowledgement')
+        ->assertSee('Stop Acknowledgement')
+        ->assertSee('Runtime Health')
+        ->assertSee('Last Synchronization')
+        ->assertSee('Not Applicable - Live Stream')
+        ->assertSee('12.45')
+        ->assertSee('2.53')
+        ->assertDontSee('Never attempted')
+        ->assertDontSee('>SUBMITTED<', false)
+        ->assertDontSee('Attempts: 0')
+        ->assertDontSee('12.453582177003526');
+});
+
+test('live report formats fps to two decimals and latency to one decimal', function () {
+    $job = stoppedLiveJobWithRealMetrics($this);
+
+    $this->actingAs($this->admin)->get(route('reports.show', $job))
+        ->assertStatus(200)
+        ->assertSee('12.45')
+        ->assertSee('2.53')
+        ->assertSee('64.8 ms')
+        ->assertSee('32.7 seconds')
+        ->assertDontSee('12.453582177003526')
+        ->assertDontSee('64.80979919433594');
+});
+
+test('recorded job detail still shows submission status and attempts', function () {
+    $job = AnalysisJob::create([
+        'exam_session_id' => $this->session->id,
+        'source_type' => 'recorded_video',
+        'model_version_id' => $this->model->id,
+        'status' => 'completed',
+        'progress_percent' => 100,
+        'remote_status' => 'COMPLETED',
+        'remote_job_id' => (string) Str::uuid(),
+        'correlation_id' => (string) Str::uuid(),
+        'config' => [], 'created_by' => $this->admin->id,
+        'started_at' => now()->subMinutes(5), 'completed_at' => now(),
+        'submission_status' => AnalysisJob::SUBMISSION_SUBMITTED,
+        'submission_attempts' => 2,
+    ]);
+
+    $this->actingAs($this->admin)->get(route('analysis-jobs.show', $job))
+        ->assertStatus(200)
+        ->assertSee('Submission Status')
+        ->assertSee('SUBMITTED')
+        ->assertSee('Attempts: 2')
+        ->assertSee('Never attempted')
+        ->assertDontSee('Not Applicable - Live Stream');
+});
+
+test('live sync stores detection counters and preview delivery status', function () {
+    $job = makeLiveJob($this);
+    $payload = liveHealthPayload();
+    $payload['diagnostics']['preview_delivery_status'] = 'active';
+    $payload['diagnostics']['last_preview_emit_age_seconds'] = 0.3;
+    $payload['diagnostics']['person_detections'] = 42;
+    $payload['diagnostics']['phone_detections'] = 3;
+    $payload['diagnostics']['frames_with_person'] = 40;
+    $payload['diagnostics']['frames_with_phone'] = 3;
+    $payload['diagnostics']['tracks_seen'] = 2;
+    $payload['diagnostics']['orientation_method'] = 'hybrid-v1';
+    $payload['metrics']['person_detections'] = 42;
+    Http::fake([
+        '*/live/*/health' => Http::response($payload, 200),
+        '*/live/*/events' => Http::response(['total' => 0, 'events' => []], 200),
+    ]);
+
+    $this->actingAs($this->admin)->post(route('analysis-jobs.sync', $job))->assertRedirect();
+
+    $meta = $job->fresh()->remote_output_metadata;
+    expect($meta['preview_delivery_status'])->toBe('active')
+        ->and($meta['person_detections'])->toBe(42)
+        ->and($meta['phone_detections'])->toBe(3)
+        ->and($meta['frames_with_person'])->toBe(40)
+        ->and($meta['tracks_seen'])->toBe(2)
+        ->and($meta['orientation_method'])->toBe('hybrid-v1');
+});

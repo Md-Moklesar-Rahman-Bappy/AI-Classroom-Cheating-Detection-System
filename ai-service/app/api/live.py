@@ -1,16 +1,20 @@
 import queue
+import threading
 import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from ..config.settings import settings
 from ..inputs.camera_config import CameraSourceConfig, SourceState
 from ..live.session import (
     create_session,
     get_session,
+    latest_preview_frame,
     list_sessions,
+    preview_client_connected,
+    preview_client_disconnected,
     start_session,
     stop_session,
 )
@@ -52,27 +56,81 @@ def _audit(action: str, session_id: str, request: Request):
     )
 
 
+def _ensure_preview_state(sess):
+    if not hasattr(sess, "preview_condition"):
+        sess.preview_condition = threading.Condition()
+    if not hasattr(sess, "preview_frame_sequence"):
+        sess.preview_frame_sequence = 0
+    if not hasattr(sess, "preview_frames_generated"):
+        sess.preview_frames_generated = 0
+    if not hasattr(sess, "preview_latest_jpeg"):
+        sess.preview_latest_jpeg = None
+    if not hasattr(sess, "last_preview_frame_timestamp"):
+        sess.last_preview_frame_timestamp = 0.0
+    if not hasattr(sess, "active_preview_clients"):
+        sess.active_preview_clients = 0
+    if not hasattr(sess, "preview_disconnect_count"):
+        sess.preview_disconnect_count = 0
+    if not hasattr(sess, "last_preview_disconnect_reason"):
+        sess.last_preview_disconnect_reason = None
+
+
 def mjpeg_frames(sess):
-    """Yield only real JPEG parts. Never emit placeholder/empty JPEGs."""
-    while True:
-        if sess.stop_token.is_set() or sess.state in (SourceState.stopped, SourceState.failed):
-            return
-        try:
-            jpeg = sess.preview_queue.get(timeout=_PREVIEW_WAIT_SECONDS)
-        except queue.Empty:
-            continue
-        sess.preview_frames_emitted += 1
-        preview_ts = getattr(sess, "preview_timestamps", None)
-        if preview_ts is not None:
-            try:
-                preview_ts.append(time.time())
-            except Exception:
-                pass
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n"
-            b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n"
-        )
+    _ensure_preview_state(sess)
+    preview_client_connected(sess)
+    reason = "generator_closed"
+    try:
+        with sess.preview_condition:
+            last_seen = (
+                sess.preview_frame_sequence - 1
+                if sess.preview_latest_jpeg is not None and sess.preview_frame_sequence > 0
+                else sess.preview_frame_sequence
+            )
+        while True:
+            jpeg = None
+            with sess.preview_condition:
+                while True:
+                    if sess.stop_token.is_set() or sess.state in (
+                        SourceState.stopped,
+                        SourceState.failed,
+                    ):
+                        reason = "stream_stopped"
+                        return
+                    try:
+                        legacy = sess.preview_queue.get_nowait()
+                    except queue.Empty:
+                        legacy = None
+                    if legacy:
+                        sess.preview_latest_jpeg = legacy
+                        sess.preview_frame_sequence += 1
+                        sess.preview_frames_generated += 1
+                        sess.last_preview_frame_timestamp = time.time()
+                        sess.preview_condition.notify_all()
+                    if (
+                        sess.preview_frame_sequence > last_seen
+                        and sess.preview_latest_jpeg is not None
+                    ):
+                        jpeg = sess.preview_latest_jpeg
+                        last_seen = sess.preview_frame_sequence
+                        break
+                    sess.preview_condition.wait(timeout=_PREVIEW_WAIT_SECONDS)
+            sess.preview_frames_emitted = getattr(sess, "preview_frames_emitted", 0) + 1
+            preview_ts = getattr(sess, "preview_timestamps", None)
+            if preview_ts is not None:
+                try:
+                    preview_ts.append(time.time())
+                except Exception:
+                    pass
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n"
+            )
+    except GeneratorExit:
+        reason = "client_disconnect"
+        raise
+    finally:
+        preview_client_disconnected(sess, reason)
 
 
 @router.post("/live/start")
@@ -166,6 +224,11 @@ def live_health(session_id: str, request: Request, auth=Depends(require_auth)):
             "frames_processed": sess.frames_processed,
             "dropped_frames": sess.metrics.dropped_frames,
             "reconnect_count": sess.metrics.reconnect_count,
+            "person_detections": diagnostics.get("person_detections", 0),
+            "phone_detections": diagnostics.get("phone_detections", 0),
+            "frames_with_person": diagnostics.get("frames_with_person", 0),
+            "frames_with_phone": diagnostics.get("frames_with_phone", 0),
+            "preview_delivery_status": diagnostics.get("preview_delivery_status"),
         },
         "diagnostics": diagnostics,
         "error": sess.error,
@@ -194,7 +257,7 @@ def live_events(session_id: str, request: Request, auth=Depends(require_auth)):
                 "end_frame": getattr(e, "end_frame", 0),
                 "explanation": getattr(e, "explanation", ""),
             }
-            for e in sess.events[-20:]
+            for e in sess.events
         ],
     }
 
@@ -221,4 +284,36 @@ def live_preview(session_id: str, request: Request, auth=Depends(require_auth)):
         mjpeg_frames(sess),
         media_type=PREVIEW_CONTENT_TYPE,
         headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/live/{session_id}/frame")
+def live_preview_frame(session_id: str, request: Request, auth=Depends(require_auth)):
+    try:
+        uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid session_id")
+    sess = get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="session not found")
+    if sess.state not in (
+        SourceState.monitoring,
+        SourceState.connected,
+        SourceState.connecting,
+        SourceState.degraded,
+        SourceState.reconnecting,
+    ):
+        raise HTTPException(status_code=409, detail="not monitoring")
+    _ensure_preview_state(sess)
+    sequence, jpeg = latest_preview_frame(sess)
+    if jpeg is None:
+        raise HTTPException(status_code=409, detail="no frame available")
+    return Response(
+        jpeg,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+            "X-Preview-Sequence": str(sequence),
+        },
     )

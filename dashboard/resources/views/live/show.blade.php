@@ -12,7 +12,7 @@
 <div class="card-header bg-white d-flex justify-content-between align-items-center"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-camera-video me-2 text-danger" aria-hidden="true"></i>Annotated Preview (320×180)</h2><span class="badge bg-light text-dark border status-badge" id="previewStateBadge">Preview: checking…</span></div>
 <div class="card-body p-0">
 <div class="bg-dark d-flex align-items-center justify-content-center" style="height:320px;overflow:hidden">
-<img id="previewImg" src="{{ route("live.preview", $sessionId) }}" data-preview-url="{{ route("live.preview", $sessionId) }}" alt="Live annotated preview — 320 by 180" style="max-width:100%;max-height:100%;object-fit:contain" onerror="this.style.display='none';document.getElementById('previewFallback').style.display='block'">
+<img id="previewImg" src="{{ route("live.preview", $sessionId) }}" data-preview-url="{{ route("live.preview", $sessionId) }}" data-frame-url="{{ route("live.frame", $sessionId) }}" alt="Live annotated preview — 320 by 180" style="max-width:100%;max-height:100%;object-fit:contain" onerror="onPreviewImgError()">
 <div id="previewFallback" style="display:none" class="text-center text-white-50 p-4">
 <i class="bi bi-camera-video-off" style="font-size:48px" aria-hidden="true"></i>
 <div class="mt-2" id="previewFallbackText" style="font-size:13px">Preview unavailable — checking session health…</div>
@@ -92,7 +92,13 @@ const LABELS={
  camera_disconnected:{label:"Camera Disconnected",cls:"bg-danger",hint:"Camera disconnected or the camera index is wrong (usually 0 on this PC). Check the cable/permission and index, then Stop and Start again."},
  monitoring_stopped:{label:"Monitoring Stopped",cls:"bg-dark",hint:"Monitoring has stopped and the camera was released. Start a new session from Live Monitoring to resume."}
 };
-let lastEmitted=-1, stallPolls=0, prevStatus="";
+let prevStatus="";
+let lastEmitted=-1, lastSeq=-1, lastProgressAt=Date.now(), mjpegAttempts=0, nextRetryAt=0, previewMode='mjpeg', lastFallbackSeq=-1;
+let frameUrl="{{ route('live.frame', ':id') }}".replace(':id',sessionId);
+function backoffMs(n){return Math.min(1000*Math.pow(2,Math.max(0,n-1)),8000);}
+function onPreviewImgError(){if(previewMode==='fallback'){document.getElementById('previewFallback').style.display='block';let f=document.getElementById('previewImg');if(f)f.style.display='none';return;}lastProgressAt=Date.now()-5000;showPreviewFallback('Preview connection lost — reconnecting…');}
+function restartMjpeg(now){let img=document.getElementById('previewImg');let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=now+backoffMs(mjpegAttempts);previewMode='mjpeg';if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+now;img.style.display='';let f=document.getElementById('previewFallback');if(f)f.style.display='none';setBadge('previewStateBadge','Preview: reconnecting','bg-warning text-dark');}
+function showLatestFrameFallback(seq){previewMode='fallback';let img=document.getElementById('previewImg');let f=document.getElementById('previewFallback');if(seq>=0&&seq!==lastFallbackSeq){lastFallbackSeq=seq;img.src=frameUrl+(frameUrl.includes('?')?'&':'?')+'seq='+seq;}if(img.getAttribute('src')){img.style.display='';if(f)f.style.display='none';}setBadge('previewStateBadge','Preview: latest frame (degraded)','bg-warning text-dark');}
 function setBadge(id,text,cls){let el=document.getElementById(id);if(!el)return;el.textContent=text;el.className='badge '+cls+' status-badge';}
 function fallbackStatus(j){
  if(j.state==='stopped')return 'monitoring_stopped';
@@ -103,7 +109,7 @@ function fallbackStatus(j){
  return 'session_created';
 }
 function showPreviewFallback(msg){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');if(f)f.style.display='block';if(img)img.style.display='none';if(msg)document.getElementById('previewFallbackText').textContent=msg;setBadge('previewStateBadge','Preview: unavailable','bg-danger');}
-function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');if(f)f.style.display='none';if(img&&img.style.display==='none'){let base=img.getAttribute('data-preview-url');if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+Date.now();img.style.display='';}setBadge('previewStateBadge','Preview: receiving frames','bg-success');}
+function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');previewMode='mjpeg';if(f)f.style.display='none';if(img&&img.style.display==='none'){let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=Date.now()+backoffMs(mjpegAttempts);if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+Date.now();img.style.display='';}setBadge('previewStateBadge','Preview: receiving frames','bg-success');}
 async function pollLive(){
  let j=null;
  try{
@@ -136,7 +142,7 @@ async function pollLive(){
  document.getElementById('liveLatency').textContent=(m.latency_ms||0)>0?Math.round(m.latency_ms)+' ms':'Unavailable';
  document.getElementById('liveAlertLatency').textContent=(m.alert_latency_ms||0)>0?Math.round(m.alert_latency_ms)+' ms':'Unavailable';
  if(j.last_frame_time){let age=(d.last_frame_age_seconds==null)?'':(' ('+Math.round(d.last_frame_age_seconds)+'s ago)');document.getElementById('liveLastFrame').textContent=new Date(j.last_frame_time*1000).toLocaleTimeString()+age;}else{document.getElementById('liveLastFrame').textContent='Unavailable';}
- document.getElementById('liveFrames').textContent=(d.frames_captured||0)+' captured · '+(d.frames_processed||0)+' processed · '+(d.preview_frames_emitted||0)+' preview';
+   document.getElementById('liveFrames').textContent=(d.frames_captured||0)+' captured · '+(d.frames_processed||0)+' processed · '+(d.preview_frames_emitted||0)+' preview · seq '+(d.preview_frame_sequence||0)+' · '+(d.preview_frames_generated||0)+' generated · '+(d.active_preview_clients||0)+' clients';
  document.getElementById('liveCamera').textContent=d.camera_opened?((d.camera_backend||'camera')+' #'+(d.camera_index==null?0:d.camera_index)):'Not opened';
  let hint=document.getElementById('liveHint');
  hint.className='alert py-2 mt-3 mb-0 '+(key==='ai_processing'?'alert-success':(key==='frames_receiving'||key==='camera_active')?'alert-info':(key==='camera_connecting'||key==='session_created')?'alert-warning':'alert-danger');
@@ -147,12 +153,24 @@ async function pollLive(){
   else if(key==='frames_receiving'||key==='camera_active'){bar.className='progress-bar bg-info progress-bar-striped progress-bar-animated';}
   else if(key==='camera_connecting'||key==='session_created'){bar.className='progress-bar bg-warning progress-bar-striped progress-bar-animated';}
   else{bar.className='progress-bar bg-danger progress-bar-striped';}
- let emitted=d.preview_frames_emitted||0;
- if(emitted>lastEmitted){stallPolls=0;lastEmitted=emitted;}else if(key==='ai_processing'||key==='frames_receiving'){stallPolls++;}
- if(key==='ai_processing'&&emitted>0&&stallPolls<2){hidePreviewFallback();}
- else if(key==='ai_processing'&&emitted===0){showPreviewFallback('AI is processing frames but no preview frames have reached the browser yet. Reload this page; if it persists, the preview connection is stalled.');}
- else if(key==='frames_receiving'&&emitted>0&&stallPolls<2){hidePreviewFallback();}
- else{showPreviewFallback(meta.label+': '+meta.hint);}
+  let emitted=d.preview_frames_emitted||0;
+  let seq=(d.preview_frame_sequence==null?emitted:d.preview_frame_sequence);
+  let nowMs=Date.now();
+  if(emitted>lastEmitted||seq>lastSeq){lastEmitted=Math.max(lastEmitted,emitted);lastSeq=Math.max(lastSeq,seq);lastProgressAt=nowMs;if(previewMode==='mjpeg')mjpegAttempts=0;}
+  let activePreview=(key==='ai_processing'||key==='frames_receiving');
+  let stalledPreview=activePreview&&((nowMs-lastProgressAt)>4000);
+  if(key==='monitoring_stopped'){let img=document.getElementById('previewImg');if(img&&img.getAttribute('src'))img.removeAttribute('src');showPreviewFallback(meta.label+': '+meta.hint);}
+  else if(activePreview&&!stalledPreview){
+   if(previewMode==='fallback'){
+    if(mjpegAttempts<5&&nowMs>=nextRetryAt){restartMjpeg(nowMs);}
+    else{showLatestFrameFallback(seq);}
+   }else{hidePreviewFallback();}
+  }
+  else if(activePreview&&stalledPreview){
+   if(previewMode==='mjpeg'&&mjpegAttempts<5&&nowMs>=nextRetryAt){restartMjpeg(nowMs);}
+   else{showLatestFrameFallback(seq);let ft=document.getElementById('previewFallbackText');if(ft&&seq<0)ft.textContent='Preview stalled — showing latest frame when available. AI processing continues.';}
+  }
+  else{showPreviewFallback(meta.label+': '+meta.hint);}
  prevStatus=key;
  try{let ev=await fetch(eventsUrl,{headers:{"X-Correlation-Id":crypto.randomUUID()}});if(ev.ok){let j2=await ev.json();document.getElementById('eventCount').textContent=j2.total;let tb=document.getElementById('liveEvents');if(j2.total>0){tb.innerHTML=j2.events.map(e=>`<tr><td><span class="badge bg-danger status-badge">${e.event_type}</span></td><td><span class="badge bg-dark status-badge">ID:${e.track_id}</span></td><td style="font-size:12px">${e.explanation?e.explanation.substring(0,40):'—'}</td><td style="font-size:11px">${e.start_frame}</td></tr>`).join('')}}}catch(e){}
 }

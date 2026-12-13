@@ -370,3 +370,141 @@ def test_capture_loop_stops_on_source_eof():
         assert current.diagnostics_snapshot()["display_status"] == "camera_disconnected"
     finally:
         stop_session(sess.session_id)
+
+
+# 15. Preview delivery health: stalled delivery must not report a live preview FPS.
+def test_preview_delivery_stalled_zeroes_preview_fps():
+    from app.inputs.camera_config import SourceState
+
+    sess = create_session(CameraSourceConfig(source_type="webcam", identifier="0"))
+    try:
+        sess.state = SourceState.monitoring
+        sess.frames_captured = 389
+        sess.frames_processed = 389
+        sess.inference_status = "running"
+        now = time.time()
+        sess.preview_timestamps.extend([now - 32, now - 31.5, now - 31, now - 30.8])
+        sess.preview_frames_emitted = 4
+        d = sess.diagnostics_snapshot()
+        assert d["preview_delivery_status"] == "stalled"
+        assert d["preview_fps"] == 0.0
+        assert d["last_preview_emit_age_seconds"] > 3.0
+
+        sess.preview_timestamps.clear()
+        sess.preview_timestamps.extend([now - 0.2, now - 0.1, now])
+        d = sess.diagnostics_snapshot()
+        assert d["preview_delivery_status"] == "active"
+        assert d["preview_fps"] > 0
+    finally:
+        stop_session(sess.session_id)
+
+
+def test_preview_delivery_never_emitted():
+    from app.inputs.camera_config import SourceState
+
+    sess = create_session(CameraSourceConfig(source_type="webcam", identifier="0"))
+    try:
+        sess.state = SourceState.monitoring
+        sess.frames_processed = 50
+        d = sess.diagnostics_snapshot()
+        assert d["preview_delivery_status"] == "never_emitted"
+        assert d["preview_fps"] == 0.0
+    finally:
+        stop_session(sess.session_id)
+
+
+# 16. Detection observability: person/phone counters recorded during a live run.
+def test_detection_counters_recorded_in_live_run():
+    from unittest.mock import Mock, patch
+
+    from app.inputs.base import FramePacket
+    from app.live.session import start_session
+    from app.schemas.models import BoundingBox, DetectionResult
+
+    class EndlessSource:
+        camera_opened = False
+        backend_name = "DSHOW"
+
+        def open(self):
+            self.camera_opened = True
+
+        def frames(self):
+            idx = 0
+            while self.camera_opened:
+                yield FramePacket(
+                    frame=np.full((72, 128, 3), 80, dtype=np.uint8),
+                    frame_index=idx,
+                    timestamp_seconds=idx / 15.0,
+                )
+                idx += 1
+                time.sleep(0.01)
+
+        def close(self):
+            self.camera_opened = False
+
+    dets = [
+        DetectionResult(
+            class_id=0,
+            class_name="person",
+            confidence=0.9,
+            bbox=BoundingBox(x_min=10, y_min=10, x_max=60, y_max=70),
+        ),
+        DetectionResult(
+            class_id=67,
+            class_name="cell phone",
+            confidence=0.8,
+            bbox=BoundingBox(x_min=60, y_min=40, x_max=75, y_max=55),
+        ),
+    ]
+    detector = Mock()
+    detector.detect.return_value = dets
+    sess = create_session(CameraSourceConfig(source_type="webcam", identifier="0"))
+    with patch("app.live.session._get_input_source", return_value=EndlessSource()):
+        start_session(sess.session_id, detector)
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                current = get_session(sess.session_id)
+                if current.frames_processed >= 10:
+                    break
+                time.sleep(0.05)
+        finally:
+            stop_session(sess.session_id)
+    current = get_session(sess.session_id)
+    assert current.person_detections >= 10
+    assert current.phone_detections >= 10
+    assert current.frames_with_person >= 10
+    assert current.frames_with_phone >= 10
+    assert current.last_detection_at is not None
+    assert current.track_ids_seen
+    assert current.orientation_method
+    d = current.diagnostics_snapshot()
+    assert d["person_detections"] == current.person_detections
+    assert d["phone_detections"] == current.phone_detections
+
+
+# 17. Events endpoint returns every event (sync must not lose events beyond 20).
+def test_events_endpoint_returns_all_events():
+    import types as _types
+
+    from app.api.live import live_events
+
+    sess = create_session(CameraSourceConfig(source_type="test", identifier="test"))
+    try:
+        for i in range(25):
+            sess.events.append(
+                _types.SimpleNamespace(
+                    event_id=f"e{i}",
+                    track_id=1,
+                    event_type="Looking Left",
+                    start_frame=i,
+                    end_frame=i + 1,
+                    explanation="x",
+                )
+            )
+        req = _types.SimpleNamespace(headers={}, client=_types.SimpleNamespace(host="testclient"))
+        payload = live_events(sess.session_id, req)
+        assert payload["total"] == 25
+        assert len(payload["events"]) == 25
+    finally:
+        stop_session(sess.session_id)

@@ -150,6 +150,21 @@ class LiveSession:
     frames_captured: int = 0
     frames_processed: int = 0
     preview_frames_emitted: int = 0
+    preview_frames_generated: int = 0
+    preview_frame_sequence: int = 0
+    last_preview_frame_timestamp: float = 0.0
+    active_preview_clients: int = 0
+    preview_disconnect_count: int = 0
+    last_preview_disconnect_reason: str | None = None
+    preview_latest_jpeg: bytes | None = field(default=None, repr=False)
+    preview_condition: threading.Condition = field(default_factory=threading.Condition)
+    person_detections: int = 0
+    phone_detections: int = 0
+    frames_with_person: int = 0
+    frames_with_phone: int = 0
+    last_detection_at: float | None = None
+    orientation_method: str | None = None
+    track_ids_seen: set = field(default_factory=set, repr=False)
     inference_status: str = "not_started"
     last_safe_error_code: str | None = None
     camera_backend: str | None = None
@@ -183,6 +198,25 @@ class LiveSession:
             stale_threshold_seconds=stale_threshold,
         )
         processing_fps = float(self.metrics.fps) if self.frames_processed > 0 else 0.0
+        emitted_age = (
+            max(0.0, now - self.preview_timestamps[-1])
+            if self.preview_timestamps and self.preview_frames_emitted > 0
+            else None
+        )
+        if self.state.value in (SourceState.stopped.value, SourceState.failed.value):
+            preview_delivery = "ended"
+        elif self.preview_frames_emitted <= 0:
+            preview_delivery = "never_emitted"
+        elif emitted_age is not None and emitted_age <= stale_threshold:
+            preview_delivery = "active"
+        else:
+            preview_delivery = "stalled"
+        if preview_delivery in ("stalled", "never_emitted"):
+            preview_fps_value = 0.0
+        elif self.preview_frames_emitted > 0:
+            preview_fps_value = _windowed_fps(self.preview_timestamps)
+        else:
+            preview_fps_value = 0.0
         return {
             "display_status": display_status,
             "camera_opened": bool(self.camera_opened),
@@ -196,10 +230,33 @@ class LiveSession:
             "last_frame_age_seconds": last_frame_age,
             "last_processed_age_seconds": last_processed_age,
             "processing_fps": processing_fps,
-            "preview_fps": (
-                _windowed_fps(self.preview_timestamps) if self.preview_frames_emitted > 0 else 0.0
-            ),
+            "preview_fps": preview_fps_value,
+            "preview_delivery_status": preview_delivery,
+            "last_preview_emit_age_seconds": emitted_age,
+            "person_detections": int(self.person_detections),
+            "phone_detections": int(self.phone_detections),
+            "frames_with_person": int(self.frames_with_person),
+            "frames_with_phone": int(self.frames_with_phone),
+            "last_detection_at": float(self.last_detection_at) if self.last_detection_at else None,
+            "tracks_seen": int(len(self.track_ids_seen)),
+            "orientation_method": self.orientation_method,
             "preview_frames_emitted": int(self.preview_frames_emitted),
+            "preview_frames_generated": int(self.preview_frames_generated),
+            "preview_frame_sequence": int(self.preview_frame_sequence),
+            "preview_sequence": int(self.preview_frame_sequence),
+            "last_preview_frame_timestamp": (
+                float(self.last_preview_frame_timestamp)
+                if self.last_preview_frame_timestamp
+                else None
+            ),
+            "preview_frame_age_seconds": (
+                max(0.0, now - self.last_preview_frame_timestamp)
+                if self.last_preview_frame_timestamp
+                else None
+            ),
+            "active_preview_clients": int(self.active_preview_clients),
+            "preview_disconnect_count": int(self.preview_disconnect_count),
+            "last_preview_disconnect_reason": self.last_preview_disconnect_reason,
             "inference_status": self.inference_status,
             "last_safe_error_code": self.last_safe_error_code,
             "safe_error_code": self.last_safe_error_code,
@@ -209,6 +266,34 @@ class LiveSession:
             "stopped_at": float(self.stopped_at) if getattr(self, "stopped_at", None) else None,
             "thread_running": bool(self.thread and self.thread.is_alive()),
         }
+
+
+def publish_preview_frame(session: LiveSession, jpeg_bytes: bytes) -> int:
+    with session.preview_condition:
+        session.preview_latest_jpeg = jpeg_bytes
+        session.preview_frame_sequence += 1
+        session.preview_frames_generated += 1
+        session.last_preview_frame_timestamp = time.time()
+        session.preview_condition.notify_all()
+        return session.preview_frame_sequence
+
+
+def latest_preview_frame(session: LiveSession) -> tuple[int, bytes | None]:
+    with session.preview_condition:
+        return session.preview_frame_sequence, session.preview_latest_jpeg
+
+
+def preview_client_connected(session: LiveSession) -> None:
+    with session.preview_condition:
+        session.active_preview_clients += 1
+
+
+def preview_client_disconnected(session: LiveSession, reason: str) -> None:
+    with session.preview_condition:
+        session.active_preview_clients = max(0, session.active_preview_clients - 1)
+        session.preview_disconnect_count += 1
+        session.last_preview_disconnect_reason = reason
+        session.preview_condition.notify_all()
 
 
 _sessions: dict[str, LiveSession] = {}
@@ -305,6 +390,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
         backward_aspect=svc_settings.orientation_backward_aspect,
         backward_max_bbox_height=svc_settings.orientation_backward_max_bbox_height,
     )
+    session.orientation_method = svc_settings.orientation_method_version
     behavior_config = BehaviorConfig(
         cooldown_seconds=svc_settings.behavior_cooldown_seconds,
         leaving_absence_seconds=svc_settings.leaving_absence_seconds,
@@ -402,9 +488,21 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                     latency = (time.time() - t0) * 1000
                     session.metrics.latency_ms = latency
 
+                    _persons = [d for d in dets if getattr(d, "class_name", "") == "person"]
+                    _phones = [d for d in dets if getattr(d, "class_name", "") == "cell phone"]
+                    session.person_detections += len(_persons)
+                    session.phone_detections += len(_phones)
+                    if _persons:
+                        session.frames_with_person += 1
+                    if _phones:
+                        session.frames_with_phone += 1
+                    if dets:
+                        session.last_detection_at = now
+
                     tracker._current_frame = packet.frame_index
                     tracker.update(dets)
                     tracks = tracker.get_active_tracks()
+                    session.track_ids_seen.update(tr.track_id for tr in tracks)
                     for deleted_tid in tracker.drain_deleted_track_ids():
                         orientation.forget_track(deleted_tid)
                         engine.reset_orientation_track(deleted_tid)
@@ -501,18 +599,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         session.last_safe_error_code = "preview_encode_failed"
                         session.error = _SAFE_ERROR_MESSAGES["preview_encode_failed"]
                         continue
-                    try:
-                        session.preview_queue.put_nowait(jpeg.tobytes())
-                    except queue.Full:
-                        try:
-                            session.preview_queue.get_nowait()
-                        except queue.Empty:
-                            pass
-                        session.metrics.dropped_frames += 1
-                        try:
-                            session.preview_queue.put_nowait(jpeg.tobytes())
-                        except queue.Full:
-                            pass
+                    publish_preview_frame(session, jpeg.tobytes())
 
                     if session.frames_processed % 30 == 0:
                         logger.info(
@@ -656,6 +743,25 @@ def start_session(session_id: str, detector: ObjectDetector) -> LiveSession:
         session.frames_captured = 0
         session.frames_processed = 0
         session.preview_frames_emitted = 0
+        session.preview_frames_generated = 0
+        session.preview_frame_sequence = 0
+        session.last_preview_frame_timestamp = 0.0
+        session.active_preview_clients = 0
+        session.preview_disconnect_count = 0
+        session.last_preview_disconnect_reason = None
+        session.preview_latest_jpeg = None
+        session.person_detections = 0
+        session.phone_detections = 0
+        session.frames_with_person = 0
+        session.frames_with_phone = 0
+        session.last_detection_at = None
+        session.orientation_method = None
+        session.track_ids_seen.clear()
+        while True:
+            try:
+                session.preview_queue.get_nowait()
+            except queue.Empty:
+                break
         session.stopped_at = None
         session.last_frame_timestamp = 0.0
         session.last_processed_timestamp = 0.0
@@ -679,6 +785,8 @@ def stop_session(session_id: str) -> LiveSession:
     if not session:
         raise KeyError(f"session {session_id} not found")
     session.stop_token.set()
+    with session.preview_condition:
+        session.preview_condition.notify_all()
     if session.thread and session.thread.is_alive():
         session.thread.join(timeout=2)
     if session.thread and session.thread.is_alive():
@@ -709,6 +817,8 @@ def delete_session(session_id: str) -> None:
         sess = _sessions.get(session_id)
         if sess:
             sess.stop_token.set()
+            with sess.preview_condition:
+                sess.preview_condition.notify_all()
             if sess.thread and sess.thread.is_alive():
                 sess.thread.join(timeout=2)
             if sess.thread and sess.thread.is_alive() and sess.active_source is not None:
