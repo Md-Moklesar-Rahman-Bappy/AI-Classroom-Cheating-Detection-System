@@ -40,13 +40,22 @@ Route::get('/health/ai', function (AiServiceClient $client) {
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
-    Route::post('exam-rooms/{id}/restore', [ExamRoomController::class, 'restore'])->name('exam-rooms.restore');
-    Route::resource('exam-rooms', ExamRoomController::class);
-    Route::post('exam-sessions/{id}/restore', [ExamSessionController::class, 'restore'])->name('exam-sessions.restore');
-    Route::resource('exam-sessions', ExamSessionController::class);
-    Route::resource('camera-sources', CameraSourceController::class);
-    Route::post('camera-sources/{id}/restore', [CameraSourceController::class, 'restore'])->name('camera-sources.restore');
-    Route::post('video-assets/{id}/restore', [VideoAssetController::class, 'restore'])->name('video-assets.restore');
+    Route::post('exam-rooms/{id}/restore', [ExamRoomController::class, 'restore'])->name('exam-rooms.restore')->middleware('role:system_admin,exam_admin');
+    Route::resource('exam-rooms', ExamRoomController::class)->except(['store', 'update', 'destroy']);
+    Route::post('exam-rooms', [ExamRoomController::class, 'store'])->name('exam-rooms.store')->middleware('role:system_admin,exam_admin');
+    Route::match(['put', 'patch'], 'exam-rooms/{exam_room}', [ExamRoomController::class, 'update'])->name('exam-rooms.update')->middleware('role:system_admin,exam_admin');
+    Route::delete('exam-rooms/{exam_room}', [ExamRoomController::class, 'destroy'])->name('exam-rooms.destroy')->middleware('role:system_admin,exam_admin');
+    Route::post('exam-sessions/{id}/restore', [ExamSessionController::class, 'restore'])->name('exam-sessions.restore')->middleware('role:system_admin,exam_admin,invigilator');
+    Route::resource('exam-sessions', ExamSessionController::class)->except(['store', 'update', 'destroy']);
+    Route::post('exam-sessions', [ExamSessionController::class, 'store'])->name('exam-sessions.store')->middleware('role:system_admin,exam_admin,invigilator');
+    Route::match(['put', 'patch'], 'exam-sessions/{exam_session}', [ExamSessionController::class, 'update'])->name('exam-sessions.update')->middleware('role:system_admin,exam_admin,invigilator');
+    Route::delete('exam-sessions/{exam_session}', [ExamSessionController::class, 'destroy'])->name('exam-sessions.destroy')->middleware('role:system_admin,exam_admin,invigilator');
+    Route::resource('camera-sources', CameraSourceController::class)->except(['store', 'update', 'destroy']);
+    Route::post('camera-sources', [CameraSourceController::class, 'store'])->name('camera-sources.store')->middleware('role:system_admin,exam_admin');
+    Route::match(['put', 'patch'], 'camera-sources/{camera_source}', [CameraSourceController::class, 'update'])->name('camera-sources.update')->middleware('role:system_admin,exam_admin');
+    Route::delete('camera-sources/{camera_source}', [CameraSourceController::class, 'destroy'])->name('camera-sources.destroy')->middleware('role:system_admin,exam_admin');
+    Route::post('camera-sources/{id}/restore', [CameraSourceController::class, 'restore'])->name('camera-sources.restore')->middleware('role:system_admin,exam_admin');
+    Route::post('video-assets/{id}/restore', [VideoAssetController::class, 'restore'])->name('video-assets.restore')->middleware('role:system_admin,exam_admin');
     Route::resource('video-assets', VideoAssetController::class)->only(['index', 'create', 'store', 'show', 'edit', 'update', 'destroy']);
     Route::post('analysis-jobs/{id}/restore', [AnalysisJobController::class, 'restore'])->name('analysis-jobs.restore');
     Route::resource('analysis-jobs', AnalysisJobController::class)->only(['index', 'create', 'store', 'show', 'edit', 'update', 'destroy']);
@@ -74,7 +83,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('evidence/bulk-delete', [EvidenceController::class, 'bulkDestroy'])->name('evidence.bulk-delete')->middleware('role:system_admin,exam_admin');
     Route::post('evidence/bulk-restore', [EvidenceController::class, 'bulkRestore'])->name('evidence.bulk-restore')->middleware('role:system_admin,exam_admin');
     Route::post('evidence/{id}/restore', [EvidenceController::class, 'restore'])->name('evidence.restore')->middleware('role:system_admin,exam_admin');
-    Route::resource('model-versions', ModelVersionController::class);
+    Route::resource('model-versions', ModelVersionController::class)->except(['store', 'update', 'destroy']);
+    Route::post('model-versions', [ModelVersionController::class, 'store'])->name('model-versions.store')->middleware('role:system_admin,exam_admin');
+    Route::match(['put', 'patch'], 'model-versions/{model_version}', [ModelVersionController::class, 'update'])->name('model-versions.update')->middleware('role:system_admin,exam_admin');
+    Route::delete('model-versions/{model_version}', [ModelVersionController::class, 'destroy'])->name('model-versions.destroy')->middleware('role:system_admin,exam_admin');
     Route::get('audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index')->middleware('role:system_admin,auditor,exam_admin');
     Route::post('users/{id}/restore', [UserController::class, 'restore'])->name('users.restore')->middleware('role:system_admin');
     Route::resource('users', UserController::class)->middleware('role:system_admin');
