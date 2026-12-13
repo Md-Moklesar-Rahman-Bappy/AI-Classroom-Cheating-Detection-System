@@ -11,6 +11,7 @@ use App\Models\ModelVersion;
 use App\Models\VideoAsset;
 use App\Services\AiServiceClient;
 use App\Services\LiveSessionSyncService;
+use App\Services\RemoteJobReconciler;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -103,6 +104,7 @@ class AnalysisJobController extends Controller
             'video_asset_id' => $request->video_asset_id,
             'model_version_id' => $request->model_version_id,
             'status' => 'pending',
+            'submission_status' => AnalysisJob::SUBMISSION_QUEUED,
             'remote_status' => 'QUEUED',
             'remote_progress' => 0,
             'config' => ['width' => 640, 'height' => 360, 'process_every_n_frames' => 3, 'confidence' => 0.25],
@@ -119,7 +121,7 @@ class AnalysisJobController extends Controller
                 $readable = $exists && file_exists($abs) && is_readable($abs) && filesize($abs) > 0;
                 if (! $readable) {
                     $reason = ! $exists ? 'Video file not found on server (missing storage). Please re-upload.' : (! file_exists($abs) ? 'Video file path mismatch on server.' : (! is_readable($abs) ? 'Video file not readable (permission denied).' : 'Video file is empty (0 bytes). Please re-upload.'));
-                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'submission_status' => AnalysisJob::SUBMISSION_FAILED, 'failure_reason' => $reason, 'failed_at' => now()]);
                     AuditHelper::log('job_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'asset_id' => $asset->id, 'path' => $path, 'exists' => $exists, 'file_exists' => file_exists($abs) ? 'yes' : 'no', 'size' => file_exists($abs) ? filesize($abs) : null]);
                     Log::warning('Analysis job validation failed before dispatch', ['job_id' => $job->id, 'reason' => $reason, 'path' => $path]);
 
@@ -163,13 +165,29 @@ class AnalysisJobController extends Controller
     public function sync(AnalysisJob $analysisJob, AiServiceClient $client)
     {
         $this->authorize('view', $analysisJob);
+        $analysisJob->update(['last_sync_attempt_at' => now()]);
         if (! $analysisJob->remote_job_id) {
-            $reason = $analysisJob->failure_reason ? 'Remote job not created: '.$analysisJob->failure_reason : 'No remote job to sync - job never submitted to AI service (status: '.$analysisJob->status.', remote_status: '.($analysisJob->remote_status ?? 'none').', correlation: '.($analysisJob->correlation_id ?? 'none').')';
-            Log::warning('Sync no remote job', ['job_id' => $analysisJob->id, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status]);
-            AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status]);
-            if ($analysisJob->status !== 'failed' && $analysisJob->remote_status !== 'FAILED') {
-                $analysisJob->update(['remote_status' => 'SYNC_ERROR']);
+            // Never overwrite the submission state with a generic SYNC_ERROR:
+            // during the (synchronous, potentially long) FastAPI submission
+            // the remote id is legitimately absent, and after a lost
+            // acknowledgement the outcome must be reconciled, not guessed.
+            $submissionStatus = $analysisJob->submissionStatus();
+            Log::warning('Sync no remote job', ['job_id' => $analysisJob->id, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status, 'submission_status' => $submissionStatus]);
+            if ($submissionStatus === AnalysisJob::SUBMISSION_SUBMITTING && ! $analysisJob->isSubmissionStale()) {
+                $reason = 'Submission still in progress — the AI service has not yet acknowledged this job, so there is no remote job to sync yet. Refresh shortly; do not resubmit (status: '.$analysisJob->status.', submission: '.$submissionStatus.', correlation: '.($analysisJob->correlation_id ?? 'none').').';
+                AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status, 'submission_status' => $submissionStatus]);
+
+                return back()->withErrors(['job' => $reason]);
             }
+            if ($submissionStatus === AnalysisJob::SUBMISSION_UNKNOWN || $analysisJob->isSubmissionStale() || $submissionStatus === AnalysisJob::SUBMISSION_SUBMITTED) {
+                return $this->reconcileWithoutRemoteJob($analysisJob, $client);
+            }
+            if ($submissionStatus === AnalysisJob::SUBMISSION_FAILED) {
+                $reason = 'Remote job was never created: '.($analysisJob->failure_reason ?: 'submission failed before the AI service accepted the job').' (status: '.$analysisJob->status.', submission: '.$submissionStatus.', correlation: '.($analysisJob->correlation_id ?? 'none').'). Use “Retry Submission” to submit this same job again.';
+            } else {
+                $reason = 'Job not yet submitted to the AI service (status: '.$analysisJob->status.', submission: '.$submissionStatus.', correlation: '.($analysisJob->correlation_id ?? 'none').'). It is queued locally; submission has not been attempted or acknowledged yet.';
+            }
+            AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'status' => $analysisJob->status, 'remote_status' => $analysisJob->remote_status, 'submission_status' => $submissionStatus]);
 
             return back()->withErrors(['job' => $reason]);
         }
@@ -186,7 +204,7 @@ class AnalysisJobController extends Controller
         }
         try {
             $remote = $client->getJob($analysisJob->remote_job_id, $analysisJob->correlation_id);
-            $analysisJob->update(['remote_status' => $remote['status'] ?? null, 'progress_percent' => $remote['progress_percent'] ?? $analysisJob->progress_percent]);
+            $analysisJob->update(['remote_status' => $remote['status'] ?? null, 'remote_progress' => $remote['progress_percent'] ?? $analysisJob->remote_progress, 'progress_percent' => $remote['progress_percent'] ?? $analysisJob->progress_percent]);
             // If completed remotely but not synced locally, resume the
             // idempotent sync job. This also covers partially synced jobs
             // (some events imported, evidence/metrics not yet synced):
@@ -199,6 +217,105 @@ class AnalysisJobController extends Controller
         } catch (\Throwable $e) {
             return back()->withErrors(['sync' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Recover the remote job by correlation id for a local job whose
+     * submission outcome is unknown. Found: attach the remote id and resume
+     * synchronization via the idempotent processing job. Confirmed absent:
+     * record the confirmed submission failure so a safe in-place retry is
+     * offered. Unavailable: keep SUBMISSION_UNKNOWN — never guess.
+     */
+    private function reconcileWithoutRemoteJob(AnalysisJob $analysisJob, AiServiceClient $client)
+    {
+        $reconciler = app(RemoteJobReconciler::class);
+        $result = $reconciler->reconcile($analysisJob, $client);
+        if ($result['outcome'] === RemoteJobReconciler::OUTCOME_FOUND) {
+            if ($reconciler->attachRemoteJob($analysisJob, $result['remote'], $analysisJob->correlation_id ?? '')) {
+                ProcessAnalysisJob::dispatch($analysisJob->id, $analysisJob->correlation_id);
+
+                return back()->with('success', 'Recovered remote job '.($result['remote']['job_id'] ?? $result['remote']['remote_job_id'] ?? '').' by correlation id; synchronization resumed in the background. Refresh shortly.');
+            }
+            $analysisJob->refresh();
+            if ($analysisJob->remote_job_id) {
+                return back()->with('success', 'Remote job '.$analysisJob->remote_job_id.' is already linked; synchronization resumed.');
+            }
+
+            return back()->withErrors(['job' => 'Remote job lookup found a job, but it could not be linked to this local job. Check diagnostics; do not resubmit.']);
+        }
+        if ($result['outcome'] === RemoteJobReconciler::OUTCOME_NOT_FOUND) {
+            $reconciler->markConfirmedAbsent($analysisJob, $analysisJob->correlation_id ?? '');
+            AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => 'AI service confirmed no remote job for correlation; submission did not land.', 'submission_status' => AnalysisJob::SUBMISSION_FAILED]);
+
+            return back()->withErrors(['job' => 'AI service confirmed no remote job exists for this correlation — the submission never landed. Use “Retry Submission” to submit this same job safely.']);
+        }
+        $reason = 'Submission outcome is still unknown and the AI service could not be checked ('.($result['error'] ?? 'unavailable').'). The job was reconciled against correlation '.($analysisJob->correlation_id ?? 'none').'; do not resubmit blindly — file this correlation with the error.';
+        AuditHelper::log('job_sync_no_remote', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'submission_status' => AnalysisJob::SUBMISSION_UNKNOWN]);
+
+        return back()->withErrors(['job' => $reason]);
+    }
+
+    public function reconcile(AnalysisJob $analysisJob, AiServiceClient $client)
+    {
+        $this->authorize('reconcile', $analysisJob);
+        $analysisJob->update(['last_sync_attempt_at' => now()]);
+        if ($analysisJob->remote_job_id) {
+            return back()->withErrors(['job' => 'Remote job '.$analysisJob->remote_job_id.' is already linked to this job; use Refresh Status instead.']);
+        }
+        if ($analysisJob->submissionStatus() === AnalysisJob::SUBMISSION_SUBMITTING && ! $analysisJob->isSubmissionStale()) {
+            return back()->withErrors(['job' => 'Submission is still in progress; reconciliation is only safe once the attempt is stale or its outcome is known unknown. Refresh shortly.']);
+        }
+
+        return $this->reconcileWithoutRemoteJob($analysisJob, $client);
+    }
+
+    /**
+     * Resubmit THIS local job (same correlation id) after the AI service
+     * definitively confirmed no remote job exists. Unlike retry(), no new
+     * local job is created. The reset is an atomic conditional update so
+     * concurrent clicks cannot queue duplicate submissions.
+     */
+    public function retrySubmission(AnalysisJob $analysisJob)
+    {
+        $this->authorize('retrySubmission', $analysisJob);
+        if ($analysisJob->source_type === 'recorded_video' && $analysisJob->video_asset_id) {
+            $asset = VideoAsset::find($analysisJob->video_asset_id);
+            if (! $asset || $asset->isMissingPhysicalFile()) {
+                $reason = $asset
+                    ? $asset->missingFileReason()
+                    : 'Video asset no longer exists. Please re-upload the video and create a new analysis job.';
+                AuditHelper::log('job_submission_retry_blocked_missing_file', 'analysis_job', (string) $analysisJob->id, 'failure', ['reason' => $reason, 'video_asset_id' => $analysisJob->video_asset_id]);
+
+                return back()->withErrors(['job' => 'Cannot retry submission: '.$reason]);
+            }
+        }
+        $reset = AnalysisJob::query()
+            ->whereKey($analysisJob->id)
+            ->whereNull('remote_job_id')
+            ->where(function ($q) {
+                $q->where('submission_status', AnalysisJob::SUBMISSION_FAILED)
+                    ->orWhere(function ($legacy) {
+                        $legacy->whereNull('submission_status')
+                            ->where('status', 'failed');
+                    });
+            })
+            ->update([
+                'status' => 'pending',
+                'submission_status' => AnalysisJob::SUBMISSION_QUEUED,
+                'remote_status' => 'QUEUED',
+                'remote_progress' => 0,
+                'progress_percent' => 0,
+                'failure_reason' => null,
+                'failed_at' => null,
+            ]);
+        if ($reset !== 1) {
+            return back()->withErrors(['job' => 'This job is already being submitted or can no longer be safely retried. Refresh the job details.']);
+        }
+        $analysisJob->refresh();
+        AuditHelper::log('job_submission_retry', 'analysis_job', (string) $analysisJob->id, 'success', ['correlation_id' => $analysisJob->correlation_id]);
+        ProcessAnalysisJob::dispatch($analysisJob->id, $analysisJob->correlation_id);
+
+        return redirect()->route('analysis-jobs.show', $analysisJob)->with('success', 'Submission retry queued for this job (same correlation id). Processing in background.');
     }
 
     public function cancel(AnalysisJob $analysisJob, AiServiceClient $client)
@@ -261,6 +378,8 @@ class AnalysisJobController extends Controller
             'video_asset_id' => $analysisJob->video_asset_id,
             'model_version_id' => $analysisJob->model_version_id,
             'status' => 'pending',
+            'submission_status' => AnalysisJob::SUBMISSION_QUEUED,
+            'remote_status' => 'QUEUED',
             'config' => $analysisJob->config,
             'correlation_id' => (string) Str::uuid(),
             'created_by' => auth()->id(),

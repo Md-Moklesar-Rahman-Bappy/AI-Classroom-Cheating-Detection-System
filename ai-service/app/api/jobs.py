@@ -41,6 +41,28 @@ def require_token(request: Request):
     _require_token(request.headers.get("Authorization"))
 
 
+def _find_existing_job(service, dashboard_job_id: str | None, correlation_id: str | None):
+    """Find a previously accepted job by its stable idempotency keys.
+
+    The repository is keyed by remote job_id, so looking a dashboard id up
+    with get() can never match; scan by correlation/dashboard ids instead.
+    """
+    repo = service.job_repo
+    if dashboard_job_id:
+        try:
+            existing = repo.get_by_dashboard_job_id(str(dashboard_job_id))
+        except Exception:
+            existing = None
+        if existing is not None:
+            return existing
+    if correlation_id:
+        try:
+            return repo.get_by_correlation_id(correlation_id)
+        except Exception:
+            return None
+    return None
+
+
 @router.post("/jobs/recorded")
 async def create_recorded_job(
     request: Request,
@@ -78,21 +100,20 @@ async def create_recorded_job(
     }:
         # Allow but log; strict check on file content via VideoCapture later
         pass
-    # Idempotency: if dashboard_job_id or correlation_id already exists, return existing
-    if dashboard_job_id:
-        try:
-            existing = service.job_repo.get(dashboard_job_id)
-            if existing and existing.status.value not in ("failed", "cancelled"):
-                return {
-                    "job_id": existing.job_id,
-                    "remote_job_id": existing.job_id,
-                    "status": existing.status.value,
-                    "progress_percent": existing.progress_percent,
-                    "failure_reason": existing.failure_reason,
-                    "correlation_id": corr,
-                }
-        except Exception:
-            pass
+    # Idempotency: a retry of the same local submission (same dashboard job
+    # id or same stable correlation id) returns the already-accepted remote
+    # job instead of creating a duplicate. A failed/cancelled remote job is
+    # not reused, so a genuinely new attempt can create a fresh one.
+    existing = _find_existing_job(service, dashboard_job_id, corr)
+    if existing and existing.status.value not in ("failed", "cancelled"):
+        return {
+            "job_id": existing.job_id,
+            "remote_job_id": existing.job_id,
+            "status": existing.status.value,
+            "progress_percent": existing.progress_percent,
+            "failure_reason": existing.failure_reason,
+            "correlation_id": corr,
+        }
     tmp = None
     try:
         tmp_dir = Path(tempfile.gettempdir()) / "ai_input"
@@ -129,13 +150,12 @@ async def create_recorded_job(
         except Exception as e:
             raise HTTPException(status_code=422, detail=f"Invalid video content: {e}")
         job = service.create_job(tmp, original)
-        # Store correlation and dashboard mapping if provided
-        try:
-            job.correlation_id = corr
-            if dashboard_job_id:
-                job.dashboard_job_id = dashboard_job_id
-        except Exception:
-            pass
+        # Store correlation and dashboard mapping BEFORE processing so any
+        # concurrent/duplicate submission or reconciliation lookup can find
+        # this job while it is still running.
+        job.correlation_id = corr
+        if dashboard_job_id:
+            job.dashboard_job_id = str(dashboard_job_id)
         try:
             service.process(job.job_id)
         except Exception as e:
@@ -163,6 +183,28 @@ async def create_recorded_job(
                 tmp.unlink()
             except Exception:
                 pass
+
+
+@router.get("/jobs/by-correlation/{correlation_id}")
+def get_job_by_correlation(
+    correlation_id: str, service=Depends(get_service), auth=Depends(require_token)
+):
+    """Reconciliation lookup: recover the remote job id for a dashboard
+    correlation id whose submission acknowledgement was lost. 404 here
+    definitively means no remote job was accepted for that correlation.
+    """
+    job = _find_existing_job(service, None, correlation_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {
+        "job_id": job.job_id,
+        "remote_job_id": job.job_id,
+        "status": job.status.value,
+        "progress_percent": job.progress_percent,
+        "failure_reason": job.failure_reason,
+        "correlation_id": getattr(job, "correlation_id", None) or correlation_id,
+        "dashboard_job_id": getattr(job, "dashboard_job_id", None),
+    }
 
 
 @router.get("/jobs/{job_id}")

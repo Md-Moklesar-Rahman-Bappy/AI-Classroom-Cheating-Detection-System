@@ -10,9 +10,88 @@ class AnalysisJob extends Model
 {
     use SoftDeletes;
 
-    protected $fillable = ['exam_session_id', 'source_type', 'video_asset_id', 'camera_source_id', 'model_version_id', 'status', 'remote_job_id', 'remote_status', 'remote_progress', 'remote_output_metadata', 'correlation_id', 'config', 'progress_percent', 'started_at', 'completed_at', 'failed_at', 'failure_reason', 'created_by'];
+    protected $fillable = ['exam_session_id', 'source_type', 'video_asset_id', 'camera_source_id', 'model_version_id', 'status', 'remote_job_id', 'remote_status', 'remote_progress', 'remote_output_metadata', 'correlation_id', 'config', 'progress_percent', 'started_at', 'completed_at', 'failed_at', 'failure_reason', 'created_by', 'submission_status', 'submission_attempts', 'last_submission_attempt_at', 'last_sync_attempt_at'];
 
-    protected $casts = ['config' => 'array', 'remote_output_metadata' => 'array', 'started_at' => 'datetime', 'completed_at' => 'datetime', 'failed_at' => 'datetime'];
+    protected $casts = ['config' => 'array', 'remote_output_metadata' => 'array', 'started_at' => 'datetime', 'completed_at' => 'datetime', 'failed_at' => 'datetime', 'last_submission_attempt_at' => 'datetime', 'last_sync_attempt_at' => 'datetime'];
+
+    /**
+     * A recorded-job submission POST may legitimately be in flight for up to
+     * the upload timeout (300s in AiServiceClient::createRecordedJob) because
+     * FastAPI processes synchronously inside the request. Only treat a
+     * SUBMITTING row as abandoned/reconcilable after this grace period.
+     */
+    public const SUBMISSION_STALE_SECONDS = 360;
+
+    public const SUBMISSION_PENDING = 'PENDING';
+
+    public const SUBMISSION_QUEUED = 'QUEUED';
+
+    public const SUBMISSION_SUBMITTING = 'SUBMITTING';
+
+    public const SUBMISSION_SUBMITTED = 'SUBMITTED';
+
+    public const SUBMISSION_FAILED = 'FAILED';
+
+    public const SUBMISSION_UNKNOWN = 'SUBMISSION_UNKNOWN';
+
+    /**
+     * Effective submission state. Rows created before submission tracking
+     * have submission_status = NULL; derive their state from the legacy
+     * status/remote_status pair so they stay operable:
+     * - a remote id proves submission was acknowledged (SUBMITTED);
+     * - failed/FAILED with no remote id is a confirmed non-submission (FAILED);
+     * - processing with a pre-ack remote marker (PROCESSING/SUBMITTED/
+     *   SYNC_ERROR) and no remote id came from the old code path that set
+     *   those values before the HTTP call, so the outcome is UNKNOWN and
+     *   must be reconciled, never blindly resubmitted.
+     */
+    public function submissionStatus(): string
+    {
+        if (! empty($this->submission_status)) {
+            return strtoupper((string) $this->submission_status);
+        }
+        if (! empty($this->remote_job_id)) {
+            return self::SUBMISSION_SUBMITTED;
+        }
+        if ($this->status === 'failed' && strtoupper((string) $this->remote_status) === 'FAILED') {
+            return self::SUBMISSION_FAILED;
+        }
+        if (strtoupper((string) $this->remote_status) === self::SUBMISSION_UNKNOWN
+            || ($this->status === 'processing' && in_array(strtoupper((string) $this->remote_status), ['PROCESSING', 'SUBMITTED', 'SYNC_ERROR'], true))) {
+            return self::SUBMISSION_UNKNOWN;
+        }
+        if ($this->status === 'queued') {
+            return self::SUBMISSION_QUEUED;
+        }
+
+        return self::SUBMISSION_PENDING;
+    }
+
+    /** True when a submission attempt is past the in-flight grace period. */
+    public function isSubmissionStale(): bool
+    {
+        return $this->submissionStatus() === self::SUBMISSION_SUBMITTING
+            && $this->last_submission_attempt_at !== null
+            && $this->last_submission_attempt_at->lt(now()->subSeconds(self::SUBMISSION_STALE_SECONDS));
+    }
+
+    /** Safe in-place retry: confirmed the AI service never accepted a job. */
+    public function canRetrySubmission(): bool
+    {
+        return empty($this->remote_job_id)
+            && $this->submissionStatus() === self::SUBMISSION_FAILED;
+    }
+
+    /** Safe to look the job up remotely by correlation id right now. */
+    public function canReconcileSubmission(): bool
+    {
+        if (! empty($this->remote_job_id) || empty($this->correlation_id)) {
+            return false;
+        }
+        $state = $this->submissionStatus();
+
+        return $state === self::SUBMISSION_UNKNOWN || $this->isSubmissionStale();
+    }
 
     public function session()
     {

@@ -200,6 +200,8 @@ class RecordedAnalysisService:
             input_path=job.input_path,
             original_filename=job.original_filename,
             status=JobStatus.pending,
+            correlation_id=getattr(job, "correlation_id", None),
+            dashboard_job_id=getattr(job, "dashboard_job_id", None),
         )
         new_job.transition(JobStatus.queued)
         self.job_repo.create(new_job)

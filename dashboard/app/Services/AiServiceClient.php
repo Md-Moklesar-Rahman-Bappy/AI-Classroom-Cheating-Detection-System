@@ -177,6 +177,34 @@ class AiServiceClient
         }
     }
 
+    /**
+     * Look a remote job up by the stable Laravel correlation id. This is the
+     * reconciliation path for "response lost after remote acceptance": the
+     * caller can recover the remote job id instead of submitting a duplicate.
+     * Throws AiServiceException(404) when the AI service has no such job
+     * (confirmed absent) and AiServiceException(503/other) when the outcome
+     * cannot be determined.
+     */
+    public function getJobByCorrelation(string $correlationId, ?string $headerCorrelationId = null): array
+    {
+        $headerCorrelationId = $headerCorrelationId ?? $correlationId;
+        try {
+            $response = $this->client($headerCorrelationId)->get('/api/v1/jobs/by-correlation/'.rawurlencode($correlationId));
+            if ($response->failed()) {
+                if ($response->status() === 404) {
+                    throw new AiServiceException('Job not found', 404);
+                }
+                throw new AiServiceException($this->redact($response->body()), $response->status());
+            }
+
+            return $response->json() ?? [];
+        } catch (AiServiceException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw new AiServiceException('AI service unavailable', 503, null, $e);
+        }
+    }
+
     public function getEvents(string $jobId, ?string $correlationId = null): array
     {
         $correlationId = $correlationId ?? (string) Str::uuid();
@@ -311,7 +339,7 @@ class AiServiceClient
 
         return response()->stream(function () use ($body) {
             try {
-                while (!$body->eof()) {
+                while (! $body->eof()) {
                     if (connection_aborted()) {
                         break;
                     }

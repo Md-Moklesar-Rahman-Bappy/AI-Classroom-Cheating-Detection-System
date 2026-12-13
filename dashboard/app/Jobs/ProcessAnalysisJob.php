@@ -11,11 +11,13 @@ use App\Models\VideoAsset;
 use App\Services\AiServiceClient;
 use App\Services\AiServiceException;
 use App\Services\Incidents\EventGroupingService;
+use App\Services\RemoteJobReconciler;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -55,10 +57,51 @@ class ProcessAnalysisJob implements ShouldQueue
         // Preserve an existing correlation id across retries/recovery so
         // the audit trail stays linked to the original submission.
         $correlationId = $this->correlationId ?: ($job->correlation_id ?: (string) Str::uuid());
+        if (! $alreadySubmitted) {
+            // Submission-state guard. A previous attempt may have been
+            // accepted remotely while its acknowledgement was lost, or may
+            // still be in flight in another worker. Never blindly resubmit:
+            // fresh SUBMITTING is owned by a concurrent worker; UNKNOWN (or
+            // stale SUBMITTING) must be reconciled by correlation id first.
+            $submissionState = $job->submissionStatus();
+            $needsReconciliation = $submissionState === AnalysisJob::SUBMISSION_UNKNOWN
+                || $job->isSubmissionStale()
+                || ($submissionState === AnalysisJob::SUBMISSION_SUBMITTED && empty($job->remote_job_id));
+            if ($submissionState === AnalysisJob::SUBMISSION_SUBMITTING && ! $job->isSubmissionStale()) {
+                Log::warning('ProcessAnalysisJob submission already in flight', ['job_id' => $job->id, 'correlation_id' => $correlationId, 'last_submission_attempt_at' => (string) $job->last_submission_attempt_at]);
+
+                return;
+            }
+            if ($needsReconciliation) {
+                $reconciler = app(RemoteJobReconciler::class);
+                $outcome = $reconciler->reconcile($job, $client);
+                if ($outcome['outcome'] === RemoteJobReconciler::OUTCOME_FOUND) {
+                    if ($reconciler->attachRemoteJob($job, $outcome['remote'], $correlationId)) {
+                        $job->refresh();
+                        $alreadySubmitted = ! empty($job->remote_job_id);
+                    }
+                } elseif ($outcome['outcome'] === RemoteJobReconciler::OUTCOME_NOT_FOUND) {
+                    // Confirmed absent remotely: safe to submit (below).
+                    $reconciler->markConfirmedAbsent($job, $correlationId);
+                    $job->refresh();
+                } else {
+                    $job->update([
+                        'submission_status' => AnalysisJob::SUBMISSION_UNKNOWN,
+                        'remote_status' => 'SUBMISSION_UNKNOWN',
+                        'status' => 'processing',
+                        'failure_reason' => substr('AI submission outcome unknown — reconciliation lookup unavailable: '.($outcome['error'] ?? 'unknown error').'. Reconcile before retrying.', 0, 500),
+                    ]);
+                    AuditHelper::log('job_submission_unknown', 'analysis_job', (string) $job->id, 'failure', ['correlation_id' => $correlationId, 'error' => $outcome['error']]);
+                    Log::error('ProcessAnalysisJob submission outcome unknown, reconciliation unavailable', ['job_id' => $job->id, 'correlation_id' => $correlationId]);
+
+                    return;
+                }
+            }
+        }
         if ($alreadySubmitted) {
             $job->update(['correlation_id' => $correlationId]);
         } else {
-            $job->update(['correlation_id' => $correlationId, 'status' => 'queued', 'remote_status' => 'QUEUED', 'remote_progress' => 0]);
+            $job->update(['correlation_id' => $correlationId, 'status' => 'queued', 'remote_status' => 'QUEUED', 'remote_progress' => 0, 'submission_status' => AnalysisJob::SUBMISSION_QUEUED]);
         }
         try {
             $remoteId = $job->remote_job_id;
@@ -147,7 +190,7 @@ class ProcessAnalysisJob implements ShouldQueue
                         'all_video_assets_count' => VideoAsset::count(),
                         'all_video_asset_ids' => VideoAsset::pluck('id')->toArray(),
                     ]);
-                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => 'Video asset not found (id='.$job->video_asset_id.'). Please re-create the video asset.', 'failed_at' => now()]);
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'submission_status' => AnalysisJob::SUBMISSION_FAILED, 'failure_reason' => 'Video asset not found (id='.$job->video_asset_id.'). Please re-create the video asset.', 'failed_at' => now()]);
                     AuditHelper::log('job_failed_asset_missing', 'analysis_job', (string) $job->id, 'failure', ['video_asset_id' => $job->video_asset_id]);
 
                     return;
@@ -215,12 +258,15 @@ class ProcessAnalysisJob implements ShouldQueue
                         'size' => $size,
                         'correlation_id' => $correlationId,
                     ]);
-                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()]);
+                    $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'submission_status' => AnalysisJob::SUBMISSION_FAILED, 'failure_reason' => $reason, 'failed_at' => now()]);
                     AuditHelper::log('job_file_validation_failed', 'analysis_job', (string) $job->id, 'failure', ['reason' => $reason, 'lookup_path' => $lookupPath, 'size' => $size, 'correlation_id' => $correlationId]);
 
                     return;
                 }
-                $job->update(['status' => 'processing', 'remote_status' => 'PROCESSING', 'started_at' => now(), 'progress_percent' => 5]);
+                // Local lifecycle only: the AI service has not acknowledged
+                // anything yet, so neither status=processing (remote) nor
+                // remote_status=SUBMITTED/PROCESSING may be claimed here.
+                $job->update(['status' => 'queued', 'started_at' => now(), 'progress_percent' => 5]);
                 AuditHelper::log('job_processing', 'analysis_job', (string) $job->id, 'success', ['file_size' => $size, 'correlation_id' => $correlationId]);
                 // Fresh submission (local file validation, transfer and remote
                 // polling) runs only when no remote job exists yet. Recovery of
@@ -232,14 +278,74 @@ class ProcessAnalysisJob implements ShouldQueue
                 $checksum = hash_file('sha256', $filePath);
                 $modelVersion = $job->modelVersion ? $job->modelVersion->weight_filename : 'yolo11n.pt';
                 $config = $job->config ?? ['width' => 640, 'height' => 360, 'process_every_n_frames' => 3];
-                $job->update(['remote_status' => 'SUBMITTED', 'remote_progress' => 5]);
-                AuditHelper::log('job_submitted', 'analysis_job', (string) $job->id, 'success', ['correlation_id' => $correlationId, 'file_size' => $fileSize]);
-                $result = $client->createRecordedJob($filePath, $videoAsset->original_filename, $correlationId, $mimeType, $fileSize, $checksum, $modelVersion, $config, $job->id);
-                $remoteId = $result['job_id'] ?? null;
-                if (! $remoteId) {
-                    throw new \RuntimeException('No remote job ID returned from AI service (response: '.json_encode($result).')');
+                // Atomically claim the submission. Exactly one worker can
+                // win this transition; concurrent/duplicate executions see
+                // SUBMITTING and bail out above instead of double-submitting.
+                $claimed = AnalysisJob::query()
+                    ->whereKey($job->id)
+                    ->whereNull('remote_job_id')
+                    ->where(function ($q) {
+                        $q->whereIn('submission_status', [AnalysisJob::SUBMISSION_QUEUED, AnalysisJob::SUBMISSION_PENDING, AnalysisJob::SUBMISSION_FAILED])
+                            ->orWhereNull('submission_status');
+                    })
+                    ->update([
+                        'submission_status' => AnalysisJob::SUBMISSION_SUBMITTING,
+                        'remote_status' => 'SUBMITTING',
+                        'remote_progress' => 5,
+                        'last_submission_attempt_at' => now(),
+                        'submission_attempts' => DB::raw('submission_attempts + 1'),
+                    ]);
+                if ($claimed !== 1) {
+                    Log::warning('ProcessAnalysisJob submission claim lost to a concurrent worker', ['job_id' => $job->id, 'correlation_id' => $correlationId]);
+
+                    return;
                 }
-                $job->update(['remote_job_id' => $remoteId, 'remote_status' => strtoupper($result['status'] ?? 'PROCESSING'), 'progress_percent' => $result['progress_percent'] ?? 10, 'correlation_id' => $correlationId]);
+                $job->refresh();
+                AuditHelper::log('job_submitting', 'analysis_job', (string) $job->id, 'success', ['correlation_id' => $correlationId, 'file_size' => $fileSize]);
+                try {
+                    // FastAPI processes synchronously inside this POST, so
+                    // the acknowledgement (with the remote job id) may only
+                    // arrive after substantial processing. Until a valid id
+                    // comes back the submission is SUBMITTING, never SUBMITTED.
+                    $result = $client->createRecordedJob($filePath, $videoAsset->original_filename, $correlationId, $mimeType, $fileSize, $checksum, $modelVersion, $config, $job->id);
+                } catch (AiServiceException $e) {
+                    if (in_array($e->statusCode, [400, 401, 404, 413, 422], true)) {
+                        // Definitive rejection before acceptance: no remote
+                        // job was created, so an in-place retry is safe.
+                        $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'submission_status' => AnalysisJob::SUBMISSION_FAILED, 'failure_reason' => $this->sanitizeError($e->getMessage()), 'failed_at' => now()]);
+                        AuditHelper::log('job_submission_confirmed_failed', 'analysis_job', (string) $job->id, 'failure', ['error' => $this->sanitizeError($e->getMessage()), 'status_code' => $e->statusCode, 'correlation_id' => $correlationId]);
+                        Log::error('ProcessAnalysisJob submission definitively rejected', ['job_id' => $job->id, 'error' => $e->getMessage(), 'status_code' => $e->statusCode, 'correlation_id' => $correlationId]);
+                    } else {
+                        // Timeout / unavailable / 5xx: the request may have
+                        // been accepted. Outcome is UNKNOWN — reconcile by
+                        // correlation id instead of marking failed or
+                        // resubmitting blindly.
+                        $this->markSubmissionUnknown($job, $correlationId, $this->sanitizeError($e->getMessage()), $e->statusCode);
+                    }
+
+                    return;
+                } catch (\Throwable $e) {
+                    $this->markSubmissionUnknown($job, $correlationId, $this->sanitizeError($e->getMessage()));
+
+                    return;
+                }
+                $remoteId = $result['job_id'] ?? $result['remote_job_id'] ?? null;
+                if (! $remoteId) {
+                    $this->markSubmissionUnknown($job, $correlationId, 'AI service returned no remote job id in its submission acknowledgement.');
+
+                    return;
+                }
+                // Acknowledged. A user may have cancelled while the (long,
+                // synchronous) submission was in flight; never resurrect a
+                // terminal local job from a late acknowledgement.
+                $job->refresh();
+                if (in_array($job->status, ['cancelled', 'completed'], true)) {
+                    AuditHelper::log('job_submission_ack_after_terminal', 'analysis_job', (string) $job->id, 'failure', ['remote_job_id' => $remoteId, 'local_status' => $job->status, 'correlation_id' => $correlationId]);
+                    Log::warning('ProcessAnalysisJob received submission ack for a terminal local job; not overwriting it', ['job_id' => $job->id, 'remote_job_id' => $remoteId, 'local_status' => $job->status]);
+
+                    return;
+                }
+                $job->update(['remote_job_id' => $remoteId, 'submission_status' => AnalysisJob::SUBMISSION_SUBMITTED, 'status' => 'processing', 'remote_status' => strtoupper($result['status'] ?? 'PROCESSING'), 'progress_percent' => $result['progress_percent'] ?? 10, 'correlation_id' => $correlationId]);
                 AuditHelper::log('job_remote_created', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'remote_status' => $result['status'] ?? 'processing', 'correlation_id' => $correlationId]);
                 // Poll for completion (AI service processes synchronously, but we poll to sync)
                 $attempts = 0;
@@ -434,6 +540,7 @@ class ProcessAnalysisJob implements ShouldQueue
             $metricsExists = ! empty($metricsData['metrics'] ?? []);
             $job->update([
                 'status' => 'completed',
+                'submission_status' => AnalysisJob::SUBMISSION_SUBMITTED,
                 'progress_percent' => 100,
                 'completed_at' => now(),
                 'remote_status' => 'COMPLETED',
@@ -443,11 +550,11 @@ class ProcessAnalysisJob implements ShouldQueue
             ]);
             AuditHelper::log('job_completed', 'analysis_job', (string) $job->id, 'success', ['remote_job_id' => $remoteId, 'events_imported' => $imported, 'events_received' => $eventsCount, 'evidence_imported' => EventEvidence::whereHas('event', fn ($q) => $q->where('analysis_job_id', $job->id))->count(), 'evidence_received' => $evidenceCount, 'metrics_imported' => $metricsExists ? 1 : 0]);
         } catch (AiServiceException $e) {
-            $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $this->sanitizeError($e->getMessage()), 'failed_at' => now()]);
+            $job->update($this->failureUpdates($job, $this->sanitizeError($e->getMessage())));
             AuditHelper::log('job_failed', 'analysis_job', (string) $job->id, 'failure', ['error' => $this->sanitizeError($e->getMessage()), 'status_code' => $e->statusCode, 'correlation_id' => $correlationId, 'remote_job_id' => $job->remote_job_id ?? null]);
-            Log::error('ProcessAnalysisJob failed', ['job_id' => $job->id, 'error' => $e->getMessage(), 'status' => $e->statusCode, 'correlation_id' => $correlationId]);
+            Log::error('ProcessAnalysisJob failed', ['job_id' => $job->id, 'error' => $e->getMessage(), 'status_code' => $e->statusCode, 'correlation_id' => $correlationId]);
         } catch (\Throwable $e) {
-            $job->update(['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $this->sanitizeError($e->getMessage()), 'failed_at' => now()]);
+            $job->update($this->failureUpdates($job, $this->sanitizeError($e->getMessage())));
             AuditHelper::log('job_failed_exception', 'analysis_job', (string) $job->id, 'failure', ['error' => $this->sanitizeError($e->getMessage()), 'correlation_id' => $correlationId]);
             Log::error('ProcessAnalysisJob exception', ['job_id' => $job->id, 'error' => $e->getMessage(), 'correlation_id' => $correlationId]);
         }
@@ -653,6 +760,42 @@ class ProcessAnalysisJob implements ShouldQueue
         }
 
         return ['x_min' => $xMin, 'y_min' => $yMin, 'x_max' => $xMax, 'y_max' => $yMax];
+    }
+
+    /**
+     * Terminal local failure updates that preserve submission truth: a job
+     * the AI service already acknowledged stays SUBMITTED (it can be
+     * recovered later), and an unknown-outcome submission is never
+     * rewritten as a confirmed failure.
+     */
+    private function failureUpdates(AnalysisJob $job, string $reason): array
+    {
+        $fresh = $job->fresh() ?? $job;
+        $updates = ['status' => 'failed', 'remote_status' => 'FAILED', 'failure_reason' => $reason, 'failed_at' => now()];
+        if (! empty($fresh->remote_job_id)) {
+            $updates['submission_status'] = AnalysisJob::SUBMISSION_SUBMITTED;
+        } elseif ($fresh->submissionStatus() === AnalysisJob::SUBMISSION_UNKNOWN) {
+            $updates['submission_status'] = AnalysisJob::SUBMISSION_UNKNOWN;
+            $updates['status'] = 'processing';
+            $updates['remote_status'] = 'SUBMISSION_UNKNOWN';
+            unset($updates['failed_at']);
+        } else {
+            $updates['submission_status'] = AnalysisJob::SUBMISSION_FAILED;
+        }
+
+        return $updates;
+    }
+
+    private function markSubmissionUnknown(AnalysisJob $job, string $correlationId, string $safeError, ?int $statusCode = null): void
+    {
+        $job->update([
+            'submission_status' => AnalysisJob::SUBMISSION_UNKNOWN,
+            'remote_status' => 'SUBMISSION_UNKNOWN',
+            'status' => 'processing',
+            'failure_reason' => substr('AI submission outcome unknown — the request may have been accepted remotely ('.$safeError.'). Reconcile by correlation id before retrying.', 0, 500),
+        ]);
+        AuditHelper::log('job_submission_unknown', 'analysis_job', (string) $job->id, 'failure', ['error' => $safeError, 'status_code' => $statusCode, 'correlation_id' => $correlationId]);
+        Log::error('ProcessAnalysisJob submission outcome unknown', ['job_id' => $job->id, 'error' => $safeError, 'status_code' => $statusCode, 'correlation_id' => $correlationId]);
     }
 
     private function sanitizeError(string $msg): string

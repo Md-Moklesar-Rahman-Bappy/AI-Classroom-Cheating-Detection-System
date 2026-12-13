@@ -53,6 +53,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('analysis-jobs/{analysisJob}/sync', [AnalysisJobController::class, 'sync'])->name('analysis-jobs.sync');
     Route::post('analysis-jobs/{analysisJob}/cancel', [AnalysisJobController::class, 'cancel'])->name('analysis-jobs.cancel');
     Route::post('analysis-jobs/{analysisJob}/retry', [AnalysisJobController::class, 'retry'])->name('analysis-jobs.retry');
+    Route::post('analysis-jobs/{analysisJob}/retry-submission', [AnalysisJobController::class, 'retrySubmission'])->name('analysis-jobs.retry-submission');
+    Route::post('analysis-jobs/{analysisJob}/reconcile', [AnalysisJobController::class, 'reconcile'])->name('analysis-jobs.reconcile');
     Route::get('reports', [ReportController::class, 'index'])->name('reports.index')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('analysis-jobs/{analysisJob}/report', [ReportController::class, 'show'])->name('reports.show')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('analysis-jobs/{analysisJob}/report/download', [ReportController::class, 'download'])->name('reports.download')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');

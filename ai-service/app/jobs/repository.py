@@ -16,6 +16,23 @@ class JobRepository(ABC):
     @abstractmethod
     def list_all(self) -> list[AnalysisJob]: ...
 
+    def get_by_correlation_id(self, correlation_id: str) -> AnalysisJob | None:
+        if not correlation_id:
+            return None
+        for job in self.list_all():
+            if correlation_id and getattr(job, "correlation_id", None) == correlation_id:
+                return job
+        return None
+
+    def get_by_dashboard_job_id(self, dashboard_job_id: str) -> AnalysisJob | None:
+        if not dashboard_job_id:
+            return None
+        for job in self.list_all():
+            existing = getattr(job, "dashboard_job_id", None)
+            if existing is not None and str(existing) == str(dashboard_job_id):
+                return job
+        return None
+
 
 class InMemoryJobRepository(JobRepository):
     def __init__(self) -> None:

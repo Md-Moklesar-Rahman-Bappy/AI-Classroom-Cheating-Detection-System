@@ -66,6 +66,11 @@ class AnalysisJob:
     metrics: dict = field(default_factory=dict)
     output_metadata: dict | None = None
     cancel_requested: bool = False
+    # Idempotency / reconciliation keys supplied by the dashboard. The
+    # correlation id is stable per local AnalysisJob; dashboard_job_id is
+    # the local job's primary key as a string.
+    correlation_id: str | None = None
+    dashboard_job_id: str | None = None
 
     def transition(self, target: JobStatus) -> None:
         if self.status == target:

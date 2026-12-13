@@ -45,6 +45,24 @@ class AnalysisJobPolicy
         return $user->hasAnyRole(['system_admin', 'exam_admin']) && in_array($analysisJob->status, ['failed', 'cancelled']);
     }
 
+    /**
+     * In-place submission retry (same local job, same correlation id) is
+     * only safe when the AI service definitively never accepted a job.
+     */
+    public function retrySubmission(User $user, AnalysisJob $analysisJob): bool
+    {
+        return $user->hasAnyRole(['system_admin', 'exam_admin']) && $analysisJob->canRetrySubmission();
+    }
+
+    /**
+     * Reconciliation attaches a recovered remote job id; keep it to the
+     * same roles that may view/sync, and only when lookup is safe.
+     */
+    public function reconcile(User $user, AnalysisJob $analysisJob): bool
+    {
+        return $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator']) && $analysisJob->canReconcileSubmission();
+    }
+
     public function report(User $user, AnalysisJob $analysisJob): bool
     {
         return $user->hasAnyRole(['system_admin', 'exam_admin', 'reviewer', 'auditor']) && $analysisJob->status === 'completed';
