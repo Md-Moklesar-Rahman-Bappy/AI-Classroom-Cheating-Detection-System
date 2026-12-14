@@ -339,6 +339,7 @@ class AiServiceClient
                 } else {
                     usleep(20000);
                 }
+
                 continue;
             }
             $idleAttempts = 0;

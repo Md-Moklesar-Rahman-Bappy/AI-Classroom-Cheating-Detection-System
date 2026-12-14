@@ -145,9 +145,8 @@ def test_stop_terminates_generator_and_records_reason():
 def test_latest_frame_endpoint_auth_and_availability(monkeypatch):
     from fastapi import HTTPException
 
-    from app.config.settings import settings
-
     from app.api.live import require_auth
+    from app.config.settings import settings
 
     monkeypatch.setattr(settings, "ai_service_token", "frame-secret-token")
     sess = _monitoring_session()
