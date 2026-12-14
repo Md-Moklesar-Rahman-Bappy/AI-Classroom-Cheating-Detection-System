@@ -1,5 +1,14 @@
 # Known Limitations
 
+## Final validation updates (2026-12-13)
+- Recorded-job records are now durable across AI-service restarts (SQLite `JOB_STORE_PATH`, default `storage/jobs.db`) and processing is asynchronous (`JOB_PROCESSING_MODE=async`, `sync` restores legacy behaviour). See `docs/FASTAPI_DURABLE_JOBS_DESIGN.md`. **Events/behavior buffers remain in-memory**: after an AI-service restart a completed job's record and metrics survive but `GET /jobs/{id}/events` returns 0 events; anything Laravel already synced is unaffected. Persisting events is future work.
+- Tests must isolate the job store (`JOB_STORE_PATH` to a fresh temp file per run/file): the store now persists across runs by design, and suites written against a per-process empty store must not share one file across runs. Two suites were updated to per-run unique dashboard ids (2026-12-13) and are rerun-safe.
+- `dashboard/bootstrap/app.php` previously replaced the default global middleware stack via `$middleware->use()`, dropping `TrimStrings`/`ConvertEmptyStringsToNull`; empty-string form fields for nullable integer columns (e.g. no-camera live start) failed with SQLSTATE 22007. Fixed 2026-12-13 to `$middleware->append()` and runtime-verified.
+- The idempotent-duplicate ack in `POST /jobs/recorded` previously echoed the request correlation id instead of the stored one; fixed to return the stored mapping so acknowledgements always resolve via by-correlation.
+- Live subject/head-pose validation remains environment-BLOCKED on the AiO host (webcam frames near-black during probes; no detectable subject). Browser-visual preview UAT remains NOT TESTED in this environment (HTTP/MJPEG-proxy bytes verified instead).
+- `ENVIRONMENT` defaults to `development` in the AI service: the debug endpoint is enabled by default and the jobs API token check is lenient. Production deployments MUST set `ENVIRONMENT=production` (jobs API then fails closed 503 without a configured token) and run uvicorn bound appropriately.
+- Public self-registration remains enabled; new accounts have no role until an administrator assigns one, and role-guarded routes deny them (fail-closed). Registration should be disabled or gated for any non-development deployment.
+
 ## Live monitoring (2026-12-10 hotfix)
 - Live metrics are only as available as the AI session: if a live job is stopped while the AI service is unreachable, the report honestly shows "not synced / Unavailable" with the recorded reason instead of numbers. Use Sync Status after the AI service recovers; sessions are in-memory in the AI service, so an AI-service restart loses unsynced counters/events.
 - The live events endpoint returns the most recent 20 events for dashboard polling; `LiveSessionSyncService` imports those. Very long sessions with >20 events between syncs can miss earlier events in the local report (polling/sync during the session imports incrementally because imports dedupe by remote event id).
