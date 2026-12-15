@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     input_width: int = 640
     input_height: int = 360
     process_every_n_frames: int = 3
+    # Live MJPEG preview only (never capture/inference): low|medium|high.
+    live_preview_default_profile: str = "low"
 
     evidence_dir: str = "evidence"
     output_dir: str = "outputs"

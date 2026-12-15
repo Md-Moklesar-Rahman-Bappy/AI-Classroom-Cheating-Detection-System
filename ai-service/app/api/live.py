@@ -8,13 +8,16 @@ from fastapi.responses import Response, StreamingResponse
 
 from ..config.settings import settings
 from ..inputs.camera_config import CameraSourceConfig, SourceState
+from ..live.preview import normalize_preview_profile, resolve_preview_profile
 from ..live.session import (
+    apply_preview_profile,
     create_session,
     get_session,
     latest_preview_frame,
     list_sessions,
     preview_client_connected,
     preview_client_disconnected,
+    set_preview_profile,
     start_session,
     stop_session,
 )
@@ -73,6 +76,37 @@ def _ensure_preview_state(sess):
         sess.preview_disconnect_count = 0
     if not hasattr(sess, "last_preview_disconnect_reason"):
         sess.last_preview_disconnect_reason = None
+    if not hasattr(sess, "preview_profile"):
+        apply_preview_profile(sess, resolve_preview_profile(getattr(sess, "preview_profile", None)))
+    if not hasattr(sess, "actual_preview_width"):
+        sess.actual_preview_width = None
+    if not hasattr(sess, "actual_preview_height"):
+        sess.actual_preview_height = None
+    if not hasattr(sess, "preview_encode_latency_ms"):
+        sess.preview_encode_latency_ms = None
+    if not hasattr(sess, "preview_encode_latency_avg_ms"):
+        sess.preview_encode_latency_avg_ms = None
+    if not hasattr(sess, "preview_encode_count"):
+        sess.preview_encode_count = 0
+    if not hasattr(sess, "capture_width"):
+        sess.capture_width = None
+    if not hasattr(sess, "capture_height"):
+        sess.capture_height = None
+
+
+def _preview_headers(sess) -> dict:
+    _ensure_preview_state(sess)
+    d = sess.diagnostics_snapshot()
+    headers = {
+        "X-Preview-Profile": str(d.get("preview_profile") or "low"),
+        "X-Preview-Width": str(d.get("preview_width") or 320),
+        "X-Preview-Height": str(d.get("preview_height") or 180),
+        "X-Preview-Jpeg-Quality": str(d.get("preview_jpeg_quality") or 80),
+    }
+    if d.get("actual_preview_width") and d.get("actual_preview_height"):
+        headers["X-Actual-Preview-Width"] = str(d["actual_preview_width"])
+        headers["X-Actual-Preview-Height"] = str(d["actual_preview_height"])
+    return headers
 
 
 def mjpeg_frames(sess):
@@ -146,6 +180,11 @@ def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
     identifier = str(identifier)
     if len(identifier) > 500:
         raise HTTPException(status_code=422, detail="identifier too long")
+    preview_raw = payload.get("preview_profile", payload.get("preview_quality", "low"))
+    try:
+        preview_profile = normalize_preview_profile("low" if preview_raw is None else preview_raw)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     config = CameraSourceConfig(source_type=source_type, identifier=identifier)
     try:
         config.validate()
@@ -167,7 +206,7 @@ def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
     ]
     if len(active) >= 1:
         raise HTTPException(status_code=409, detail="single-source limit: already monitoring")
-    session = create_session(config)
+    session = create_session(config, preview_profile=preview_profile.name)
     try:
         start_session(session.session_id, _detector)
     except ValueError as e:
@@ -178,6 +217,42 @@ def live_start(request: Request, payload: dict, auth=Depends(require_auth)):
         "status": session.state.value,
         "source_type": source_type,
         "diagnostics": session.diagnostics_snapshot(),
+    }
+
+
+@router.post("/live/{session_id}/preview-quality")
+def live_preview_quality(
+    session_id: str, request: Request, payload: dict, auth=Depends(require_auth)
+):
+    try:
+        uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid session_id")
+    sess = get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="session not found")
+    raw = None
+    if isinstance(payload, dict):
+        raw = payload.get("preview_profile", payload.get("preview_quality", payload.get("profile")))
+    try:
+        profile = normalize_preview_profile(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    # Switches only the preview derivation; capture/detector untouched and
+    # connected MJPEG clients keep receiving (next frame at the new size).
+    applied = set_preview_profile(sess, profile)
+    _audit("live_preview_quality", session_id, request)
+    return {
+        "session_id": session_id,
+        "preview_profile": applied["name"],
+        "preview_width": applied["width"],
+        "preview_height": applied["height"],
+        "preview_resolution": applied["resolution"],
+        "selected_preview_resolution": applied["resolution"],
+        "actual_preview_width": getattr(sess, "actual_preview_width", None),
+        "actual_preview_height": getattr(sess, "actual_preview_height", None),
+        "preview_jpeg_quality": applied["jpeg_quality"],
+        "diagnostics": sess.diagnostics_snapshot(),
     }
 
 
@@ -229,6 +304,12 @@ def live_health(session_id: str, request: Request, auth=Depends(require_auth)):
             "frames_with_person": diagnostics.get("frames_with_person", 0),
             "frames_with_phone": diagnostics.get("frames_with_phone", 0),
             "preview_delivery_status": diagnostics.get("preview_delivery_status"),
+            "preview_profile": diagnostics.get("preview_profile"),
+            "preview_width": diagnostics.get("preview_width"),
+            "preview_height": diagnostics.get("preview_height"),
+            "actual_preview_width": diagnostics.get("actual_preview_width"),
+            "actual_preview_height": diagnostics.get("actual_preview_height"),
+            "preview_encode_latency_avg_ms": diagnostics.get("preview_encode_latency_avg_ms"),
         },
         "diagnostics": diagnostics,
         "error": sess.error,
@@ -280,10 +361,12 @@ def live_preview(session_id: str, request: Request, auth=Depends(require_auth)):
     ):
         raise HTTPException(status_code=409, detail="not monitoring")
 
+    headers = {"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"}
+    headers.update(_preview_headers(sess))
     return StreamingResponse(
         mjpeg_frames(sess),
         media_type=PREVIEW_CONTENT_TYPE,
-        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+        headers=headers,
     )
 
 
@@ -308,12 +391,14 @@ def live_preview_frame(session_id: str, request: Request, auth=Depends(require_a
     sequence, jpeg = latest_preview_frame(sess)
     if jpeg is None:
         raise HTTPException(status_code=409, detail="no frame available")
-    return Response(
-        jpeg,
-        media_type="image/jpeg",
-        headers={
-            "Cache-Control": "no-cache, no-store",
-            "X-Accel-Buffering": "no",
-            "X-Preview-Sequence": str(sequence),
-        },
-    )
+    headers = {
+        "Cache-Control": "no-cache, no-store",
+        "X-Accel-Buffering": "no",
+        "X-Preview-Sequence": str(sequence),
+    }
+    headers.update(_preview_headers(sess))
+    # Actual encoded size for this frame (profile canvas after letterbox).
+    p = resolve_preview_profile(getattr(sess, "preview_profile", "low"))
+    headers["X-Actual-Preview-Width"] = str(p.width)
+    headers["X-Actual-Preview-Height"] = str(p.height)
+    return Response(jpeg, media_type="image/jpeg", headers=headers)

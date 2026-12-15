@@ -19,7 +19,7 @@
 </select>
 @error('exam_session_id')<div class="invalid-feedback d-block" style="font-size:12px">{{ $message }}</div>@enderror
 </div>
-<div class="col-12 col-md-3">
+<div class="col-12 col-md-2">
 <label for="camera_source_id" class="form-label" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);font-weight:600">Camera</label>
 <select id="camera_source_id" name="camera_source_id" class="form-select focus-ring">
 <option value="">— Test/Webcam —</option>
@@ -30,10 +30,19 @@
 <label for="source_type" class="form-label" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);font-weight:600">Source <span class="text-danger" aria-hidden="true">*</span></label>
 <select id="source_type" name="source_type" class="form-select focus-ring" required><option value="webcam" @selected(old('source_type')=='webcam')>webcam</option><option value="test" @selected(old('source_type')=='test')>test</option><option value="rtsp" @selected(old('source_type')=='rtsp')>rtsp (verified only)</option></select>
 </div>
-<div class="col-6 col-md-3">
+<div class="col-6 col-md-2">
 <label for="identifier" class="form-label" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);font-weight:600">Identifier <span class="text-danger" aria-hidden="true">*</span></label>
 <input id="identifier" type="text" name="identifier" class="form-control focus-ring" value="{{ old('identifier','0') }}" required placeholder="0 for webcam" aria-describedby="identifierHelp">
 <div id="identifierHelp" class="form-text" style="font-size:11px">Never expose credentials — identifier only. Webcam index is usually 0 on this PC; close other camera apps (browser, Teams, Zoom) before starting.</div>
+</div>
+<div class="col-6 col-md-2">
+<label for="preview_profile" class="form-label" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);font-weight:600">Preview Quality</label>
+<select id="preview_profile" name="preview_profile" class="form-select focus-ring">
+<option value="low" @selected(old('preview_profile','low')=='low')>Low — 320×180</option>
+<option value="medium" @selected(old('preview_profile')=='medium')>Medium — 480×360</option>
+<option value="high" @selected(old('preview_profile')=='high')>High — 640×480</option>
+</select>
+<div class="form-text" style="font-size:11px">Preview only — detection resolution unchanged. Switchable live on the session page.</div>
 </div>
 </div>
 <div class="d-flex flex-column flex-sm-row gap-2 align-items-sm-center mt-3">
@@ -46,9 +55,9 @@
 <div class="row g-4">
 <div class="col-12 col-lg-5">
 <div class="card h-100">
-<div class="card-header bg-white d-flex justify-content-between align-items-center"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-camera-video me-2" aria-hidden="true"></i>Preview</h2><span class="badge bg-light text-dark border status-badge">320×180 • MJPEG + polling</span></div>
+<div class="card-header bg-white d-flex justify-content-between align-items-center"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-camera-video me-2" aria-hidden="true"></i>Preview</h2><span class="badge bg-light text-dark border status-badge">Configurable • MJPEG + polling</span></div>
 <div class="bg-dark d-flex align-items-center justify-content-center" style="height:200px" role="img" aria-label="Live preview placeholder">
-<div class="text-center text-white-50 p-3"><i class="bi bi-camera-video" style="font-size:32px" aria-hidden="true"></i><div class="mt-2" style="font-size:12px">Preview appears after starting monitoring</div><div class="text-white-50" style="font-size:11px">Low-resource 320×180 — separate from detection</div></div>
+<div class="text-center text-white-50 p-3"><i class="bi bi-camera-video" style="font-size:32px" aria-hidden="true"></i><div class="mt-2" style="font-size:12px">Preview appears after starting monitoring</div><div class="text-white-50" style="font-size:11px">Low/Medium/High preview — separate from detection</div></div>
 </div>
 <div class="card-body" style="font-size:13px">
 <div class="d-flex flex-wrap gap-2 mb-2">

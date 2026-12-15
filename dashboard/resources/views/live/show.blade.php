@@ -7,21 +7,46 @@
 </div>
 
 <div class="row g-4 mb-4">
-<div class="col-12 col-lg-8">
-<div class="card">
-<div class="card-header bg-white d-flex justify-content-between align-items-center"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-camera-video me-2 text-danger" aria-hidden="true"></i>Annotated Preview (320×180)</h2><span class="badge bg-light text-dark border status-badge" id="previewStateBadge">Preview: checking…</span></div>
+<div class="col-12 col-lg-8" id="previewColumn">
+<div id="previewContainer" class="preview-container preview-size-medium" data-preview-size="medium">
+<div class="card" id="previewCard">
+<div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-camera-video me-2 text-danger" aria-hidden="true"></i>Annotated Preview <span id="previewHeaderRes">(320×180)</span></h2><span class="badge bg-light text-dark border status-badge" id="previewStateBadge">Preview: Loading…</span></div>
 <div class="card-body p-0">
-<div class="bg-dark d-flex align-items-center justify-content-center" style="height:320px;overflow:hidden">
-<img id="previewImg" src="{{ route("live.preview", $sessionId) }}" data-preview-url="{{ route("live.preview", $sessionId) }}" data-frame-url="{{ route("live.frame", $sessionId) }}" alt="Live annotated preview — 320 by 180" style="max-width:100%;max-height:100%;object-fit:contain" onerror="onPreviewImgError()">
+<div class="p-2 d-flex align-items-center gap-2 border-bottom flex-wrap">
+<label for="previewQualitySelect" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--color-text-muted)">Preview Quality</label>
+<select id="previewQualitySelect" class="form-select form-select-sm focus-ring" style="width:auto" aria-describedby="previewQualityHint">
+<option value="low" @selected(($previewProfile ?? 'low')=='low')>Low — 320×180</option>
+<option value="medium" @selected(($previewProfile ?? 'low')=='medium')>Medium — 480×360</option>
+<option value="high" @selected(($previewProfile ?? 'low')=='high')>High — 640×480</option>
+</select>
+<label for="previewSizeSelect" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--color-text-muted)">Preview Size</label>
+<select id="previewSizeSelect" class="form-select form-select-sm focus-ring" style="width:auto" aria-describedby="previewSizeHint">
+<option value="small">Small</option>
+<option value="medium" selected>Medium</option>
+<option value="large">Large</option>
+<option value="fullscreen">Fullscreen</option>
+</select>
+<button type="button" id="previewFullscreenBtn" class="btn btn-sm btn-outline-dark focus-ring" aria-pressed="false" aria-label="Enter Fullscreen"><i class="bi bi-arrows-fullscreen me-1" aria-hidden="true"></i><span id="previewFullscreenBtnText">Enter Fullscreen</span></button>
+<span class="badge bg-light text-dark border status-badge" id="previewSizeIndicator">Medium preview size</span>
+<span class="badge bg-light text-dark border status-badge" id="previewResolutionIndicator">320×180</span>
+<span class="badge bg-secondary status-badge" id="previewConnectionStatus">Loading…</span>
+<span class="text-muted" id="previewQualityHint" style="font-size:11px">Applies to preview only; AI detection unchanged. Switching keeps the same stream/session.</span>
+<span class="text-muted" id="previewSizeHint" style="font-size:11px">Display size only — stream resolution unchanged.</span>
+<span class="badge bg-warning text-dark status-badge" id="previewSwitchStatus" style="display:none">Switching Quality…</span>
+</div>
+<div id="previewStage" class="preview-stage bg-dark d-flex align-items-center justify-content-center" data-preview-stage>
+<img id="previewImg" src="{{ route("live.preview", $sessionId) }}" data-preview-url="{{ route("live.preview", $sessionId) }}" data-frame-url="{{ route("live.frame", $sessionId) }}" alt="Live annotated preview" class="preview-img" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain" onload="onPreviewImgLoad()" onerror="onPreviewImgError()">
+<div id="previewLoadingIndicator" class="text-center text-white-50 p-4"><div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div><span>Loading…</span></div>
 <div id="previewFallback" style="display:none" class="text-center text-white-50 p-4">
 <i class="bi bi-camera-video-off" style="font-size:48px" aria-hidden="true"></i>
 <div class="mt-2" id="previewFallbackText" style="font-size:13px">Preview unavailable — checking session health…</div>
 </div>
 </div>
 <div class="p-3 d-flex gap-2 flex-wrap" style="font-size:11px">
-<span class="badge bg-light text-dark border status-badge">320×180 preview (not full-res)</span>
+<span class="badge bg-light text-dark border status-badge" id="previewResBadge">320×180 preview (not full-res)</span>
 <span class="badge bg-light text-dark border status-badge">MJPEG + polling health</span>
 <span class="text-muted">Separate preview from alert metadata</span>
+</div>
 </div>
 </div>
 </div>
@@ -34,6 +59,11 @@
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Monitoring</span><span class="badge bg-secondary status-badge" id="monStatus">Checking…</span></div>
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Processing FPS</span><span id="liveFps" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Preview FPS</span><span id="livePreviewFps" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
+<div class="d-flex justify-content-between mb-2"><span class="text-muted">Selected Preview</span><span id="livePreviewSelected" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
+<div class="d-flex justify-content-between mb-2"><span class="text-muted">Actual Preview Resolution</span><span id="livePreviewActual" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
+<div class="d-flex justify-content-between mb-2"><span class="text-muted">Preview Size</span><span id="livePreviewSize" style="font-variant-numeric:tabular-nums">Medium</span></div>
+<div class="d-flex justify-content-between mb-2"><span class="text-muted">Preview Health</span><span class="badge bg-secondary status-badge" id="livePreviewHealth">Checking…</span></div>
+<div class="d-flex justify-content-between mb-2"><span class="text-muted">Preview JPEG Encode</span><span id="livePreviewEncode" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Processing Latency</span><span id="liveLatency" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Alert Latency</span><span id="liveAlertLatency" style="font-variant-numeric:tabular-nums">Unavailable</span></div>
 <div class="d-flex justify-content-between mb-2"><span class="text-muted">Last Frame</span><span id="liveLastFrame" style="font-size:11px">Unavailable</span></div>
@@ -76,6 +106,36 @@
 
 <div class="alert alert-info mt-4 d-flex gap-2" style="font-size:12px"><i class="bi bi-info-circle flex-shrink-0" aria-hidden="true"></i><div><strong>Degraded/offline:</strong> If stream stalls, health shows <span class="badge bg-warning text-dark status-badge">degraded</span> or <span class="badge bg-danger status-badge">disconnected</span>, reconnecting bounded (1s,2s,5s,max 30s, 5 attempts). Stop is idempotent, audited, capture released.</div></div>
 
+@push("styles")
+<style>
+#previewContainer{max-width:100%;min-width:0}
+#previewContainer .preview-stage{width:100%;max-width:100%;height:360px;overflow:hidden;position:relative}
+#previewLoadingIndicator{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35);z-index:2}
+.preview-size-small .preview-stage{height:200px}
+.preview-size-medium .preview-stage{height:360px}
+.preview-size-large .preview-stage{height:min(75vh,680px)}
+#previewImg{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain}
+#previewContainer:fullscreen{background:#000;display:flex;flex-direction:column;overflow:hidden}
+#previewContainer:-webkit-full-screen{background:#000;display:flex;flex-direction:column;overflow:hidden}
+#previewContainer:fullscreen #previewCard{flex:1;display:flex;flex-direction:column;min-height:0;border:0;border-radius:0}
+#previewContainer:-webkit-full-screen #previewCard{flex:1;display:flex;flex-direction:column;min-height:0;border:0;border-radius:0}
+#previewContainer:fullscreen .card-body{display:flex;flex-direction:column;flex:1;min-height:0}
+#previewContainer:-webkit-full-screen .card-body{display:flex;flex-direction:column;flex:1;min-height:0}
+#previewContainer:fullscreen .preview-stage{height:auto!important;flex:1 1 auto;min-height:0}
+#previewContainer:-webkit-full-screen .preview-stage{height:auto!important;flex:1 1 auto;min-height:0}
+@media(max-width:767.98px){
+.preview-size-small .preview-stage{height:180px}
+.preview-size-medium .preview-stage{height:240px}
+.preview-size-large .preview-stage{height:340px}
+}
+@media(max-width:575.98px){
+.preview-size-small .preview-stage{height:160px}
+.preview-size-medium .preview-stage{height:210px}
+.preview-size-large .preview-stage{height:300px}
+}
+</style>
+@endpush
+
 @push("scripts")
 <script>
 let sessionId="{{ $sessionId }}";
@@ -95,11 +155,118 @@ const LABELS={
 let prevStatus="";
 let lastEmitted=-1, lastSeq=-1, lastProgressAt=Date.now(), mjpegAttempts=0, nextRetryAt=0, previewMode='mjpeg', lastFallbackSeq=-1;
 let frameUrl="{{ route('live.frame', ':id') }}".replace(':id',sessionId);
+let previewQualityUrl="{{ route('live.preview-quality', ':id') }}".replace(':id',sessionId);
+let currentPreviewProfile="{{ $previewProfile ?? 'low' }}";
+let switchingPreview=false;
+const PROFILE_RES={low:'320×180',medium:'480×360',high:'640×480'};
+async function onPreviewQualityChange(ev){
+ let sel=document.getElementById('previewQualitySelect');let want=sel.value;let prev=currentPreviewProfile;
+ if(want===prev)return;
+  let st=document.getElementById('previewSwitchStatus');st.style.display='';st.textContent='Switching Quality to '+want+'…';setBadge('previewStateBadge','Preview: Switching Quality to '+want,'bg-warning text-dark');
+ try{
+  let token=document.querySelector('meta[name="csrf-token"]').content;
+  let r=await fetch(previewQualityUrl,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':token,'X-Correlation-Id':crypto.randomUUID()},body:JSON.stringify({preview_profile:want})});
+  if(!r.ok)throw new Error('preview-quality '+r.status);
+  let j=await r.json();currentPreviewProfile=j.preview_profile||want;switchingPreview=true;
+  document.getElementById('livePreviewSelected').textContent=currentPreviewProfile+' — '+(PROFILE_RES[currentPreviewProfile]||'');
+  let hr=document.getElementById('previewHeaderRes');if(hr)hr.textContent='('+(PROFILE_RES[currentPreviewProfile]||'')+')';
+   let rb=document.getElementById('previewResBadge');if(rb)rb.textContent=(PROFILE_RES[currentPreviewProfile]||'')+' preview (not full-res)';
+   let ri=document.getElementById('previewResolutionIndicator');if(ri)ri.textContent=(PROFILE_RES[currentPreviewProfile]||'');
+   lastProgressAt=Date.now();restartMjpeg(Date.now());
+ }catch(e){sel.value=prev;setBadge('previewStateBadge','Preview: quality switch failed — keeping '+prev,'bg-warning text-dark');}
+ finally{st.style.display='none';}
+}
+document.getElementById('previewQualitySelect').addEventListener('change',onPreviewQualityChange);
+let currentPreviewSize='medium';
+let previousPreviewSize='medium';
+let previewFullscreenActive=false;
+let suppressFullscreenRevert=false;
+const PREVIEW_SIZES={small:{label:'Small'},medium:{label:'Medium'},large:{label:'Large'},fullscreen:{label:'Fullscreen'}};
+function isPreviewFullscreen(){return !!(document.fullscreenElement||document.webkitFullscreenElement);}
+function normalizePreviewSize(v){return PREVIEW_SIZES[v]?v:'medium';}
+function setPreviewSize(size,options){
+ options=options||{};
+ size=normalizePreviewSize(size);
+ let container=document.getElementById('previewContainer');
+ if(!container)return;
+ if(size!=='fullscreen'){previousPreviewSize=size;try{localStorage.setItem('livePreviewSize',size);}catch(e){}}
+ container.setAttribute('data-preview-size',size);
+ container.className='preview-container preview-size-'+size;
+ let col=document.getElementById('previewColumn');
+ if(col)col.className=(size==='large')?'col-12':'col-12 col-lg-8';
+ let sel=document.getElementById('previewSizeSelect');
+ if(sel&&options.updateSelect!==false)sel.value=size;
+ let ind=document.getElementById('previewSizeIndicator');
+ if(ind)ind.textContent=PREVIEW_SIZES[size].label+' preview size';
+ let met=document.getElementById('livePreviewSize');
+ if(met)met.textContent=PREVIEW_SIZES[size].label;
+ currentPreviewSize=size;
+}
+function onPreviewSizeChange(ev){
+ let size=normalizePreviewSize(ev&&ev.target?ev.target.value:'medium');
+ if(size==='fullscreen'){enterPreviewFullscreen();return;}
+ if(isPreviewFullscreen()){suppressFullscreenRevert=true;exitPreviewFullscreen();}
+ setPreviewSize(size);
+}
+function enterPreviewFullscreen(){
+ let container=document.getElementById('previewContainer');
+ if(!container)return;
+ if(isPreviewFullscreen()){setPreviewSize('fullscreen');return;}
+ if(currentPreviewSize!=='fullscreen')previousPreviewSize=currentPreviewSize;
+ if(!container.requestFullscreen&&!container.webkitRequestFullscreen){fallbackFullscreenUnavailable();return;}
+ setPreviewSize('fullscreen');
+ try{
+  let request=container.requestFullscreen||container.webkitRequestFullscreen;
+  let result=request.call(container);
+  if(result&&typeof result.catch==='function')result.catch(function(){fallbackFullscreenUnavailable();});
+ }catch(e){fallbackFullscreenUnavailable();}
+}
+function exitPreviewFullscreen(){
+ try{
+  let result=null;
+  if(document.exitFullscreen)result=document.exitFullscreen();
+  else if(document.webkitExitFullscreen)result=document.webkitExitFullscreen();
+  if(result&&typeof result.catch==='function')result.catch(function(){});
+ }catch(e){}
+}
+function togglePreviewFullscreen(){if(isPreviewFullscreen())exitPreviewFullscreen();else enterPreviewFullscreen();}
+function fallbackFullscreenUnavailable(){
+ suppressFullscreenRevert=false;
+ setPreviewSize('large');
+ setBadge('previewStateBadge','Preview: Fullscreen unavailable — expanded preview shown','bg-warning text-dark');
+}
+function syncPreviewFullscreenState(){
+ let active=isPreviewFullscreen();
+ previewFullscreenActive=active;
+ let btnText=document.getElementById('previewFullscreenBtnText');
+ if(btnText)btnText.textContent=active?'Exit Fullscreen':'Enter Fullscreen';
+ let btn=document.getElementById('previewFullscreenBtn');
+ if(btn){btn.setAttribute('aria-pressed',active?'true':'false');btn.setAttribute('aria-label',active?'Exit Fullscreen':'Enter Fullscreen');}
+ if(active){
+  if(currentPreviewSize!=='fullscreen'){previousPreviewSize=currentPreviewSize==='fullscreen'?previousPreviewSize:currentPreviewSize;setPreviewSize('fullscreen');}
+ }else{
+  if(currentPreviewSize==='fullscreen'&&!suppressFullscreenRevert)setPreviewSize(previousPreviewSize||'medium');
+  suppressFullscreenRevert=false;
+ }
+}
+function onPreviewImgLoad(){let loading=document.getElementById('previewLoadingIndicator');if(loading)loading.style.display='none';}
+document.getElementById('previewSizeSelect').addEventListener('change',onPreviewSizeChange);
+document.getElementById('previewFullscreenBtn').addEventListener('click',togglePreviewFullscreen);
+document.getElementById('previewStage').addEventListener('dblclick',togglePreviewFullscreen);
+document.addEventListener('fullscreenchange',syncPreviewFullscreenState);
+document.addEventListener('webkitfullscreenchange',syncPreviewFullscreenState);
+document.addEventListener('fullscreenerror',function(){fallbackFullscreenUnavailable();});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&isPreviewFullscreen())exitPreviewFullscreen();});
+try{let savedSize=localStorage.getItem('livePreviewSize');if(savedSize&&savedSize!=='fullscreen')setPreviewSize(savedSize);}catch(e){}
+window.setPreviewSize=setPreviewSize;
+window.togglePreviewFullscreen=togglePreviewFullscreen;
+window.enterPreviewFullscreen=enterPreviewFullscreen;
+window.exitPreviewFullscreen=exitPreviewFullscreen;
 function backoffMs(n){return Math.min(1000*Math.pow(2,Math.max(0,n-1)),8000);}
 function onPreviewImgError(){if(previewMode==='fallback'){document.getElementById('previewFallback').style.display='block';let f=document.getElementById('previewImg');if(f)f.style.display='none';return;}lastProgressAt=Date.now()-5000;showPreviewFallback('Preview connection lost — reconnecting…');}
-function restartMjpeg(now){let img=document.getElementById('previewImg');let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=now+backoffMs(mjpegAttempts);previewMode='mjpeg';if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+now;img.style.display='';let f=document.getElementById('previewFallback');if(f)f.style.display='none';setBadge('previewStateBadge','Preview: reconnecting','bg-warning text-dark');}
+function restartMjpeg(now){let img=document.getElementById('previewImg');let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=now+backoffMs(mjpegAttempts);previewMode='mjpeg';if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+now;img.style.display='';let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';let f=document.getElementById('previewFallback');if(f)f.style.display='none';setBadge('previewStateBadge','Preview: reconnecting','bg-warning text-dark');}
 function showLatestFrameFallback(seq){previewMode='fallback';let img=document.getElementById('previewImg');let f=document.getElementById('previewFallback');if(seq>=0&&seq!==lastFallbackSeq){lastFallbackSeq=seq;img.src=frameUrl+(frameUrl.includes('?')?'&':'?')+'seq='+seq;}if(img.getAttribute('src')){img.style.display='';if(f)f.style.display='none';}setBadge('previewStateBadge','Preview: latest frame (degraded)','bg-warning text-dark');}
-function setBadge(id,text,cls){let el=document.getElementById(id);if(!el)return;el.textContent=text;el.className='badge '+cls+' status-badge';}
+function setBadge(id,text,cls){let el=document.getElementById(id);if(!el)return;el.textContent=text;el.className='badge '+cls+' status-badge';if(id==='previewStateBadge'){let cs=document.getElementById('previewConnectionStatus');if(cs){cs.textContent=text;cs.className='badge '+cls+' status-badge';}}}
 function fallbackStatus(j){
  if(j.state==='stopped')return 'monitoring_stopped';
  if(j.state==='failed')return 'camera_disconnected';
@@ -108,8 +275,8 @@ function fallbackStatus(j){
  if(j.state==='disconnected')return 'camera_disconnected';
  return 'session_created';
 }
-function showPreviewFallback(msg){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');if(f)f.style.display='block';if(img)img.style.display='none';if(msg)document.getElementById('previewFallbackText').textContent=msg;setBadge('previewStateBadge','Preview: unavailable','bg-danger');}
-function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');previewMode='mjpeg';if(f)f.style.display='none';if(img&&img.style.display==='none'){let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=Date.now()+backoffMs(mjpegAttempts);if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+Date.now();img.style.display='';}setBadge('previewStateBadge','Preview: receiving frames','bg-success');}
+function showPreviewFallback(msg){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';if(f)f.style.display='block';if(img)img.style.display='none';if(msg)document.getElementById('previewFallbackText').textContent=msg;setBadge('previewStateBadge','Preview: Preview Unavailable','bg-danger');}
+function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';previewMode='mjpeg';if(f)f.style.display='none';if(img&&img.style.display==='none'){let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=Date.now()+backoffMs(mjpegAttempts);if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+Date.now();img.style.display='';}setBadge('previewStateBadge','Preview: Receiving Frames','bg-success');}
 async function pollLive(){
  let j=null;
  try{
@@ -121,8 +288,13 @@ async function pollLive(){
   setBadge('monStatus','Unavailable','bg-danger');
   setBadge('topStatus','Unavailable','bg-danger');
   document.getElementById('liveFps').textContent='Unavailable';
-  document.getElementById('livePreviewFps').textContent='Unavailable';
-  document.getElementById('liveLatency').textContent='Unavailable';
+   document.getElementById('livePreviewFps').textContent='Unavailable';
+   document.getElementById('livePreviewSelected').textContent='Unavailable';
+    document.getElementById('livePreviewActual').textContent='Unavailable';
+    let ri3=document.getElementById('previewResolutionIndicator');if(ri3)ri3.textContent='Unavailable';
+    document.getElementById('livePreviewHealth').textContent='unavailable';
+   document.getElementById('livePreviewEncode').textContent='Unavailable';
+   document.getElementById('liveLatency').textContent='Unavailable';
   document.getElementById('liveAlertLatency').textContent='Unavailable';
   document.getElementById('liveLastFrame').textContent='Unavailable';
   document.getElementById('liveFrames').textContent='Unavailable';
@@ -137,8 +309,18 @@ async function pollLive(){
  setBadge('connStatus',meta.label,meta.cls);
  setBadge('monStatus',key==='monitoring_stopped'?'Stopped':(key==='ai_processing'||key==='frames_receiving')?'Monitoring':meta.label,key==='monitoring_stopped'?'bg-dark':meta.cls);
  setBadge('topStatus',meta.label,meta.cls);
-  document.getElementById('liveFps').textContent=((m.processing_fps||m.fps||0)>0&&(d.frames_processed||0)>0)?Number(m.processing_fps||m.fps).toFixed(1):'Unavailable';
-  document.getElementById('livePreviewFps').textContent=((d.preview_fps||m.preview_fps||0)>0&&(d.preview_frames_emitted||0)>0)?Number(d.preview_fps||m.preview_fps).toFixed(1):'Unavailable';
+   document.getElementById('liveFps').textContent=((m.processing_fps||m.fps||0)>0&&(d.frames_processed||0)>0)?Number(m.processing_fps||m.fps).toFixed(1):'Unavailable';
+   document.getElementById('livePreviewFps').textContent=((d.preview_fps||m.preview_fps||0)>0&&(d.preview_frames_emitted||0)>0)?Number(d.preview_fps||m.preview_fps).toFixed(1):'Unavailable';
+   let prof=d.preview_profile||m.preview_profile||currentPreviewProfile;
+   if(prof){currentPreviewProfile=prof;let sel2=document.getElementById('previewQualitySelect');if(sel2&&document.activeElement!==sel2)sel2.value=prof;}
+   let selRes=d.selected_preview_resolution||d.preview_resolution||((d.preview_width&&d.preview_height)?(d.preview_width+'×'+d.preview_height):(PROFILE_RES[prof]||null));
+   document.getElementById('livePreviewSelected').textContent=selRes?((prof||'')+' — '+String(selRes).replace('x','×')):'Unavailable';
+   let actRes=d.actual_preview_resolution||((d.actual_preview_width&&d.actual_preview_height)?(d.actual_preview_width+'×'+d.actual_preview_height):null);
+   document.getElementById('livePreviewActual').textContent=actRes?String(actRes).replace('x','×'):'Unavailable';
+   let hstat=d.preview_delivery_status||d.preview_health||'unavailable';let hEl=document.getElementById('livePreviewHealth');hEl.textContent=hstat;hEl.className='badge status-badge '+(hstat==='active'?'bg-success':(hstat==='ended'||hstat==='stalled'||hstat==='never_emitted')?'bg-danger':'bg-secondary');
+   let enc=d.preview_encode_latency_avg_ms!=null?d.preview_encode_latency_avg_ms:d.preview_encode_latency_ms;document.getElementById('livePreviewEncode').textContent=enc!=null?Number(enc).toFixed(1)+' ms avg':'Unavailable';
+   let hr2=document.getElementById('previewHeaderRes');if(hr2&&selRes)hr2.textContent='('+String(selRes).replace('x','×')+')';
+   let ri2=document.getElementById('previewResolutionIndicator');if(ri2&&selRes)ri2.textContent=String(selRes).replace('x','×');
  document.getElementById('liveLatency').textContent=(m.latency_ms||0)>0?Math.round(m.latency_ms)+' ms':'Unavailable';
  document.getElementById('liveAlertLatency').textContent=(m.alert_latency_ms||0)>0?Math.round(m.alert_latency_ms)+' ms':'Unavailable';
  if(j.last_frame_time){let age=(d.last_frame_age_seconds==null)?'':(' ('+Math.round(d.last_frame_age_seconds)+'s ago)');document.getElementById('liveLastFrame').textContent=new Date(j.last_frame_time*1000).toLocaleTimeString()+age;}else{document.getElementById('liveLastFrame').textContent='Unavailable';}
@@ -159,7 +341,7 @@ async function pollLive(){
   if(emitted>lastEmitted||seq>lastSeq){lastEmitted=Math.max(lastEmitted,emitted);lastSeq=Math.max(lastSeq,seq);lastProgressAt=nowMs;if(previewMode==='mjpeg')mjpegAttempts=0;}
   let activePreview=(key==='ai_processing'||key==='frames_receiving');
   let stalledPreview=activePreview&&((nowMs-lastProgressAt)>4000);
-  if(key==='monitoring_stopped'){let img=document.getElementById('previewImg');if(img&&img.getAttribute('src'))img.removeAttribute('src');showPreviewFallback(meta.label+': '+meta.hint);}
+   if(key==='monitoring_stopped'){if(isPreviewFullscreen())exitPreviewFullscreen();let img=document.getElementById('previewImg');if(img&&img.getAttribute('src'))img.removeAttribute('src');showPreviewFallback(meta.label+': '+meta.hint);}
   else if(activePreview&&!stalledPreview){
    if(previewMode==='fallback'){
     if(mjpegAttempts<5&&nowMs>=nextRetryAt){restartMjpeg(nowMs);}

@@ -31,6 +31,7 @@ class LiveController extends Controller
             'camera_source_id' => 'nullable|exists:camera_sources,id',
             'source_type' => 'required|in:webcam,rtsp,http,test,test_source',
             'identifier' => 'required|string|max:500',
+            'preview_profile' => 'nullable|in:low,medium,high',
         ]);
         if ($request->source_type === 'webcam' && ! preg_match('/^\d+$/', trim($request->identifier))) {
             return back()->withErrors(['identifier' => 'Webcam identifier must be a non-negative camera index (usually 0).'])->withInput();
@@ -53,6 +54,7 @@ class LiveController extends Controller
                 'source_type' => $request->source_type,
                 'identifier' => $request->identifier,
                 'session_name' => 'live-'.$request->exam_session_id,
+                'preview_profile' => $request->input('preview_profile', 'low'),
             ];
             $result = $client->createLiveSession($payload, $correlationId);
             $aiSessionId = $result['session_id'] ?? null;
@@ -67,7 +69,7 @@ class LiveController extends Controller
                 'remote_job_id' => $sessionId,
                 'remote_status' => 'monitoring',
                 'correlation_id' => $correlationId,
-                'config' => ['source_type' => $request->source_type, 'identifier' => $request->identifier],
+                'config' => ['source_type' => $request->source_type, 'identifier' => $request->identifier, 'preview_profile' => $request->input('preview_profile', 'low')],
                 'created_by' => auth()->id(),
                 'started_at' => now(),
             ]);
@@ -103,8 +105,13 @@ class LiveController extends Controller
             abort(422, 'Invalid session_id');
         }
         $examSession = ExamSession::with('room')->first();
+        $job = AnalysisJob::where('remote_job_id', $sessionId)->first();
+        $previewProfile = $job?->config['preview_profile'] ?? 'low';
+        if (! in_array($previewProfile, ['low', 'medium', 'high'], true)) {
+            $previewProfile = 'low';
+        }
 
-        return view('live.show', compact('sessionId', 'examSession'));
+        return view('live.show', compact('sessionId', 'examSession', 'previewProfile'));
     }
 
     public function stop(Request $request, string $sessionId, AiServiceClient $client)
@@ -205,6 +212,33 @@ class LiveController extends Controller
             abort($status, 'Preview unavailable');
         } catch (\Throwable $e) {
             abort(503, 'Preview unavailable');
+        }
+    }
+
+    public function previewQuality(Request $request, string $sessionId, AiServiceClient $client)
+    {
+        $user = auth()->user();
+        if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
+            abort(403);
+        }
+        try {
+            Str::uuid($sessionId);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'invalid session_id'], 422);
+        }
+        $validated = $request->validate([
+            'preview_profile' => 'required|in:low,medium,high',
+        ]);
+        try {
+            $data = $client->setLivePreviewQuality($sessionId, $validated['preview_profile']);
+
+            return response()->json($data);
+        } catch (AiServiceException $e) {
+            $status = in_array($e->statusCode, [401, 404, 409, 422], true) ? $e->statusCode : 503;
+
+            return response()->json(['error' => 'Preview quality update unavailable'], $status);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'Preview quality update unavailable'], 503);
         }
     }
 

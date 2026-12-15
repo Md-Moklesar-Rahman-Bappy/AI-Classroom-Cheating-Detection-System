@@ -303,6 +303,19 @@ class AiServiceClient
         return $response->json();
     }
 
+    public function setLivePreviewQuality(string $sessionId, string $previewProfile, ?string $correlationId = null): array
+    {
+        $correlationId = $correlationId ?? (string) Str::uuid();
+        $response = $this->client($correlationId)->post("/api/v1/live/{$sessionId}/preview-quality", [
+            'preview_profile' => $previewProfile,
+        ]);
+        if ($response->failed()) {
+            throw new AiServiceException($this->redact($response->body()), $response->status());
+        }
+
+        return $response->json();
+    }
+
     public function getLiveEvents(string $sessionId, ?string $correlationId = null): array
     {
         $correlationId = $correlationId ?? (string) Str::uuid();
@@ -367,6 +380,14 @@ class AiServiceClient
         $body = $response->toPsrResponse()->getBody();
         $contentType = $response->header('Content-Type') ?? 'multipart/x-mixed-replace; boundary=frame';
 
+        $previewHeaders = [];
+        foreach (['X-Preview-Profile', 'X-Preview-Width', 'X-Preview-Height', 'X-Preview-Jpeg-Quality', 'X-Actual-Preview-Width', 'X-Actual-Preview-Height'] as $h) {
+            $v = $response->header($h);
+            if ($v !== null && $v !== '') {
+                $previewHeaders[$h] = $v;
+            }
+        }
+
         return response()->stream(function () use ($body) {
             if (function_exists('set_time_limit')) {
                 @set_time_limit(0);
@@ -386,11 +407,11 @@ class AiServiceClient
             } finally {
                 $body->close();
             }
-        }, 200, [
+        }, 200, array_merge([
             'Content-Type' => $contentType,
             'Cache-Control' => 'no-cache, no-store',
             'X-Accel-Buffering' => 'no',
-        ]);
+        ], $previewHeaders));
     }
 
     public function getLiveFrame(string $sessionId, ?string $correlationId = null)
@@ -403,10 +424,18 @@ class AiServiceClient
             throw new AiServiceException($this->redact($response->body()), $response->status());
         }
 
-        return response($response->body(), 200, [
+        $frameHeaders = [
             'Content-Type' => 'image/jpeg',
             'Cache-Control' => 'no-cache, no-store',
             'X-Accel-Buffering' => 'no',
-        ]);
+        ];
+        foreach (['X-Preview-Profile', 'X-Preview-Width', 'X-Preview-Height', 'X-Preview-Sequence', 'X-Actual-Preview-Width', 'X-Actual-Preview-Height'] as $h) {
+            $v = $response->header($h);
+            if ($v !== null && $v !== '') {
+                $frameHeaders[$h] = $v;
+            }
+        }
+
+        return response($response->body(), 200, $frameHeaders);
     }
 }

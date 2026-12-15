@@ -18,6 +18,11 @@ from ..inputs.camera_config import CameraSourceConfig, HealthState, SourceState
 from ..orientation.factory import build_orientation_estimator
 from ..rendering.renderer import BoundingBoxRenderer
 from ..tracking.centroid_tracker import SimpleCentroidTracker
+from .preview import (
+    encode_preview_jpeg,
+    normalize_preview_profile,
+    resolve_preview_profile,
+)
 
 logger = get_logger(__name__)
 
@@ -158,6 +163,17 @@ class LiveSession:
     last_preview_disconnect_reason: str | None = None
     preview_latest_jpeg: bytes | None = field(default=None, repr=False)
     preview_condition: threading.Condition = field(default_factory=threading.Condition)
+    preview_profile: str = "low"
+    preview_width: int = 320
+    preview_height: int = 180
+    preview_jpeg_quality: int = 80
+    actual_preview_width: int | None = None
+    actual_preview_height: int | None = None
+    capture_width: int | None = None
+    capture_height: int | None = None
+    preview_encode_latency_ms: float | None = None
+    preview_encode_latency_avg_ms: float | None = None
+    preview_encode_count: int = 0
     person_detections: int = 0
     phone_detections: int = 0
     frames_with_person: int = 0
@@ -232,7 +248,37 @@ class LiveSession:
             "processing_fps": processing_fps,
             "preview_fps": preview_fps_value,
             "preview_delivery_status": preview_delivery,
+            "preview_health": preview_delivery,
             "last_preview_emit_age_seconds": emitted_age,
+            "preview_profile": getattr(self, "preview_profile", "low") or "low",
+            "preview_quality": getattr(self, "preview_profile", "low") or "low",
+            "selected_preview_profile": getattr(self, "preview_profile", "low") or "low",
+            "selected_preview_resolution": (
+                f"{int(getattr(self, 'preview_width', 320) or 320)}x"
+                f"{int(getattr(self, 'preview_height', 180) or 180)}"
+            ),
+            "preview_width": int(getattr(self, "preview_width", 320) or 320),
+            "preview_height": int(getattr(self, "preview_height", 180) or 180),
+            "preview_resolution": (
+                f"{int(getattr(self, 'preview_width', 320) or 320)}x"
+                f"{int(getattr(self, 'preview_height', 180) or 180)}"
+            ),
+            "actual_preview_width": getattr(self, "actual_preview_width", None),
+            "actual_preview_height": getattr(self, "actual_preview_height", None),
+            "actual_preview_resolution": (
+                f"{self.actual_preview_width}x{self.actual_preview_height}"
+                if getattr(self, "actual_preview_width", None)
+                and getattr(self, "actual_preview_height", None)
+                else None
+            ),
+            "capture_width": getattr(self, "capture_width", None),
+            "capture_height": getattr(self, "capture_height", None),
+            "source_frame_width": getattr(self, "capture_width", None),
+            "source_frame_height": getattr(self, "capture_height", None),
+            "preview_jpeg_quality": int(getattr(self, "preview_jpeg_quality", 80) or 80),
+            "preview_encode_latency_ms": getattr(self, "preview_encode_latency_ms", None),
+            "preview_encode_latency_avg_ms": getattr(self, "preview_encode_latency_avg_ms", None),
+            "preview_encode_count": int(getattr(self, "preview_encode_count", 0) or 0),
             "person_detections": int(self.person_detections),
             "phone_detections": int(self.phone_detections),
             "frames_with_person": int(self.frames_with_person),
@@ -268,9 +314,45 @@ class LiveSession:
         }
 
 
-def publish_preview_frame(session: LiveSession, jpeg_bytes: bytes) -> int:
+def apply_preview_profile(session: LiveSession, profile) -> dict:
+    p = resolve_preview_profile(profile)
+    session.preview_profile = p.name
+    session.preview_width = p.width
+    session.preview_height = p.height
+    session.preview_jpeg_quality = p.jpeg_quality
+    return p.as_dict()
+
+
+def set_preview_profile(session: LiveSession, profile) -> dict:
+    """Switch preview profile live; no new capture, sequence/clients kept."""
+    p = normalize_preview_profile(profile)
+    with session.preview_condition:
+        applied = apply_preview_profile(session, p)
+        session.preview_condition.notify_all()
+        return applied
+
+
+def publish_preview_frame(
+    session: LiveSession,
+    jpeg_bytes: bytes,
+    width: int | None = None,
+    height: int | None = None,
+    encode_latency_ms: float | None = None,
+) -> int:
     with session.preview_condition:
         session.preview_latest_jpeg = jpeg_bytes
+        if width is not None and height is not None:
+            session.actual_preview_width = int(width)
+            session.actual_preview_height = int(height)
+        if encode_latency_ms is not None:
+            session.preview_encode_latency_ms = float(encode_latency_ms)
+            avg = getattr(session, "preview_encode_latency_avg_ms", None)
+            session.preview_encode_latency_avg_ms = (
+                float(encode_latency_ms)
+                if avg is None
+                else 0.9 * float(avg) + 0.1 * float(encode_latency_ms)
+            )
+            session.preview_encode_count = int(getattr(session, "preview_encode_count", 0) or 0) + 1
         session.preview_frame_sequence += 1
         session.preview_frames_generated += 1
         session.last_preview_frame_timestamp = time.time()
@@ -464,6 +546,11 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         stale_count = 0
                         session.health = HealthState.healthy
                     prev_capture_time = now
+                    try:
+                        session.capture_height = int(frame.shape[0])
+                        session.capture_width = int(frame.shape[1])
+                    except Exception:
+                        pass
                     session.last_frame_timestamp = now
                     session.metrics.last_frame_time = now
                     session.frames_captured += 1
@@ -585,21 +672,28 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         session.error = None
                     session.inference_status = "running"
 
+                    # Preview-only derivation from the already-annotated
+                    # frame: detector/tracker/orientation above ran on the
+                    # untouched capture frame at capture resolution.
+                    profile = resolve_preview_profile(getattr(session, "preview_profile", "low"))
                     try:
-                        small = cv2.resize(annotated, (320, 180))
-                        ok_enc, jpeg = cv2.imencode(".jpg", small)
+                        jpeg_bytes, enc_ms = encode_preview_jpeg(annotated, profile)
                     except Exception as e:
-                        ok_enc, jpeg = False, None
                         logger.error(
                             "live preview encode failed session=%s error_type=%s",
                             session.session_id,
                             type(e).__name__,
                         )
-                    if not ok_enc or jpeg is None:
                         session.last_safe_error_code = "preview_encode_failed"
                         session.error = _SAFE_ERROR_MESSAGES["preview_encode_failed"]
                         continue
-                    publish_preview_frame(session, jpeg.tobytes())
+                    publish_preview_frame(
+                        session,
+                        jpeg_bytes,
+                        width=profile.width,
+                        height=profile.height,
+                        encode_latency_ms=enc_ms,
+                    )
 
                     if session.frames_processed % 30 == 0:
                         logger.info(
@@ -702,9 +796,15 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
             session.state = SourceState.stopped
 
 
-def create_session(config: CameraSourceConfig) -> LiveSession:
+def create_session(config: CameraSourceConfig, preview_profile: str | None = None) -> LiveSession:
     session_id = str(uuid.uuid4())
     session = LiveSession(session_id=session_id, config=config, state=SourceState.testing)
+    apply_preview_profile(
+        session,
+        preview_profile
+        if preview_profile is not None
+        else getattr(svc_settings, "live_preview_default_profile", "low"),
+    )
     if config.source_type == "webcam":
         try:
             session.camera_index = _parse_webcam_index(config.identifier)
@@ -750,6 +850,16 @@ def start_session(session_id: str, detector: ObjectDetector) -> LiveSession:
         session.preview_disconnect_count = 0
         session.last_preview_disconnect_reason = None
         session.preview_latest_jpeg = None
+        # Preview profile deliberately preserved across restart; only
+        # per-run encode/actual-size stats reset.
+        apply_preview_profile(session, getattr(session, "preview_profile", "low"))
+        session.actual_preview_width = None
+        session.actual_preview_height = None
+        session.preview_encode_latency_ms = None
+        session.preview_encode_latency_avg_ms = None
+        session.preview_encode_count = 0
+        session.capture_width = None
+        session.capture_height = None
         session.person_detections = 0
         session.phone_detections = 0
         session.frames_with_person = 0

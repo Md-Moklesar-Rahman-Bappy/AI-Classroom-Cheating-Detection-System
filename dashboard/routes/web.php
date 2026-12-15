@@ -109,6 +109,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('live/{sessionId}/health', [LiveController::class, 'health'])->name('live.health')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('live/{sessionId}/events', [LiveController::class, 'events'])->name('live.events')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('live/{sessionId}/preview', [LiveController::class, 'preview'])->name('live.preview')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
+    Route::post('live/{sessionId}/preview-quality', [LiveController::class, 'previewQuality'])->name('live.preview-quality')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('live/{sessionId}/frame', [LiveController::class, 'frame'])->name('live.frame')->middleware('role:system_admin,exam_admin,invigilator,reviewer,auditor');
     Route::get('settings', function () {
         return view('settings.index');
