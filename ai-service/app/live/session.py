@@ -5,6 +5,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -14,6 +15,13 @@ from ..behaviors.engine import TemporalEventEngine
 from ..config.settings import settings as svc_settings
 from ..core.logging import get_logger
 from ..detection.base import ObjectDetector
+from ..events.rules import (
+    MobilePhoneEventRule,
+    MultiplePersonsRule,
+    create_d3_events,
+    create_events_for_detections,
+)
+from ..evidence.manager import EvidenceManager
 from ..inputs.camera_config import CameraSourceConfig, HealthState, SourceState
 from ..orientation.factory import build_orientation_estimator
 from ..rendering.renderer import BoundingBoxRenderer
@@ -143,6 +151,7 @@ class LiveSession:
     last_frame_timestamp: float = 0.0
     metrics: LiveMetrics = field(default_factory=LiveMetrics)
     events: list = field(default_factory=list)
+    evidence_by_event: dict = field(default_factory=dict, repr=False)
     preview_queue: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=2))
     stop_token: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
@@ -483,6 +492,43 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
     )
     engine = TemporalEventEngine(behavior_config)
     renderer = BoundingBoxRenderer()
+    # Phone/D3 rules mirror the recorded pipeline (same settings thresholds);
+    # previously live only counted phone detections and never emitted events.
+    phone_rule = MobilePhoneEventRule(
+        cooldown_frames=svc_settings.event_cooldown_frames,
+        conf_threshold=svc_settings.phone_conf_threshold,
+        min_width=svc_settings.phone_min_width,
+        min_height=svc_settings.phone_min_height,
+        min_area=svc_settings.phone_min_area,
+        aspect_min=svc_settings.phone_aspect_min,
+        aspect_max=svc_settings.phone_aspect_max,
+        cooldown_seconds=svc_settings.event_cooldown_seconds,
+    )
+    d3_rule = MultiplePersonsRule(
+        threshold=svc_settings.multiple_persons_threshold,
+        iou_threshold=svc_settings.multiple_persons_iou_threshold,
+        cooldown_frames=svc_settings.multiple_persons_cooldown_frames,
+        cooldown_seconds=svc_settings.multiple_persons_cooldown_seconds,
+    )
+    evidence_mgr = EvidenceManager(svc_settings.evidence_dir, enabled=svc_settings.enable_evidence)
+
+    def _save_live_evidence(ev, img, frame_index, ts, tracks_now, dets_now):
+        try:
+            rec = evidence_mgr.save_snapshot(
+                img,
+                session.session_id,
+                getattr(ev, "event_id", str(uuid.uuid4())),
+                frame_index,
+                ts,
+                event_obj=ev,
+                tracks=tracks_now,
+                detections=dets_now,
+            )
+            if rec is not None:
+                session.evidence_by_event[getattr(ev, "event_id", "")] = Path(rec.storage_path).name
+        except Exception:
+            pass
+
     reconnect_attempt = 0
     stale_count = 0
     prev_capture_time: float | None = None
@@ -638,6 +684,14 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         for ev in evs:
                             session.events.append(ev)
                             session.metrics.alert_latency_ms = (time.time() - t0) * 1000
+                            _save_live_evidence(
+                                ev,
+                                packet.frame.copy(),
+                                packet.frame_index,
+                                packet.timestamp_seconds,
+                                tracks,
+                                dets,
+                            )
 
                     missing = []
                     for tid in list(engine.leaving_rule.last_seen.keys()):
@@ -650,9 +704,68 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                             session.session_id,
                             timestamp=packet.timestamp_seconds,
                         )
-                        session.events.extend(evs)
+                        for ev in evs:
+                            session.events.append(ev)
+                            _save_live_evidence(
+                                ev,
+                                packet.frame.copy(),
+                                packet.frame_index,
+                                packet.timestamp_seconds,
+                                tracks,
+                                dets,
+                            )
 
-                    active_events = [e for e in session.events if e.end_frame == packet.frame_index]
+                    phones = phone_rule.should_emit(
+                        packet.frame_index, dets, packet.timestamp_seconds
+                    )
+                    if phones:
+                        for ev in create_events_for_detections(
+                            session.session_id,
+                            packet.frame_index,
+                            packet.timestamp_seconds,
+                            phones,
+                            tracks=tracks,
+                        ):
+                            session.events.append(ev)
+                            session.metrics.alert_latency_ms = (time.time() - t0) * 1000
+                            _save_live_evidence(
+                                ev,
+                                packet.frame.copy(),
+                                packet.frame_index,
+                                packet.timestamp_seconds,
+                                tracks,
+                                dets,
+                            )
+                        phone_rule.record_emission(packet.frame_index, packet.timestamp_seconds)
+
+                    if d3_rule.should_emit(
+                        packet.frame_index, dets, tracks, packet.timestamp_seconds
+                    ):
+                        for ev in create_d3_events(
+                            session.session_id,
+                            packet.frame_index,
+                            packet.timestamp_seconds,
+                            dets,
+                            tracks=tracks,
+                            seat_region=behavior_config.seat_region,
+                        ):
+                            session.events.append(ev)
+                            _save_live_evidence(
+                                ev,
+                                packet.frame.copy(),
+                                packet.frame_index,
+                                packet.timestamp_seconds,
+                                tracks,
+                                dets,
+                            )
+                        d3_rule.record_emission(packet.frame_index, packet.timestamp_seconds)
+
+                    active_events = [
+                        e
+                        for e in session.events
+                        if getattr(e, "end_frame", getattr(e, "frame_number", None))
+                        == packet.frame_index
+                    ]
                     annotated = renderer.render(
                         packet.frame,
                         dets,
@@ -801,9 +914,11 @@ def create_session(config: CameraSourceConfig, preview_profile: str | None = Non
     session = LiveSession(session_id=session_id, config=config, state=SourceState.testing)
     apply_preview_profile(
         session,
-        preview_profile
-        if preview_profile is not None
-        else getattr(svc_settings, "live_preview_default_profile", "low"),
+        (
+            preview_profile
+            if preview_profile is not None
+            else getattr(svc_settings, "live_preview_default_profile", "low")
+        ),
     )
     if config.source_type == "webcam":
         try:
@@ -867,6 +982,7 @@ def start_session(session_id: str, detector: ObjectDetector) -> LiveSession:
         session.last_detection_at = None
         session.orientation_method = None
         session.track_ids_seen.clear()
+        session.evidence_by_event.clear()
         while True:
             try:
                 session.preview_queue.get_nowait()

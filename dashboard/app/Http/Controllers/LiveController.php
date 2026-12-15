@@ -99,9 +99,7 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             abort(422, 'Invalid session_id');
         }
         $examSession = ExamSession::with('room')->first();
@@ -120,33 +118,42 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             abort(422);
         }
         $correlationId = (string) Str::uuid();
         try {
+            // AiServiceClient treats an upstream 404 (unknown/gone session)
+            // as already-stopped; FastAPI stop is idempotent for known
+            // sessions. Any other failure (401/403/422/5xx/connection) means
+            // the AI session may still be running: surface the real error
+            // and do NOT mark the local job stopped.
             $client->stopLiveSession($sessionId, $correlationId);
         } catch (\Throwable $e) {
-            // Idempotent: if already stopped, still mark local as stopped
-            Log::warning('Live stop failed, still marking stopped', ['session_id' => $sessionId, 'error' => $e->getMessage()]);
+            Log::warning('Live stop failed; session not marked stopped', ['session_id' => $sessionId, 'correlation_id' => $correlationId, 'error' => $e->getMessage()]);
+            AuditHelper::log('live_stop', 'exam_session', $sessionId, 'failure', ['correlation_id' => $correlationId, 'error' => substr($e->getMessage(), 0, 200)]);
+
+            return redirect()->route('live.show', $sessionId)->withErrors(['live' => 'Failed to stop monitoring on the AI service'.($e instanceof AiServiceException ? ' (HTTP '.$e->statusCode.')' : '').'. The session may still be running and the camera may not be released; check the AI service and try Stop again.']);
         }
         // Update local job if exists, syncing real live metrics/events first
         // (session counters remain available after stop in the AI service).
         $job = AnalysisJob::where('remote_job_id', $sessionId)->first();
+        $syncFailed = false;
         if ($job) {
             $job->update(['completed_at' => $job->completed_at ?? now()]);
             try {
                 app(LiveSessionSyncService::class)->syncLiveJob($job, $client);
             } catch (\Throwable $e) {
+                $syncFailed = true;
                 Log::warning('Live metric sync on stop failed; report will show metrics unavailable', ['job_id' => $job->id, 'error' => $e->getMessage()]);
             }
             $job->update(['status' => 'cancelled', 'remote_status' => 'stopped', 'completed_at' => $job->completed_at ?? now()]);
         }
         AuditHelper::log('live_stop', 'exam_session', $sessionId, 'success', ['correlation_id' => $correlationId]);
 
-        return redirect()->route('live.index')->with('success', 'Monitoring stopped');
+        return redirect()->route('live.index')->with('success', $syncFailed
+            ? 'Monitoring stopped. Final metrics sync failed, so the report may show metrics unavailable.'
+            : 'Monitoring stopped');
     }
 
     public function health(Request $request, string $sessionId, AiServiceClient $client)
@@ -155,15 +162,17 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             return response()->json(['error' => 'invalid session_id'], 422);
         }
         try {
             $data = $client->getLiveHealth($sessionId);
 
             return response()->json($data);
+        } catch (AiServiceException $e) {
+            $status = in_array($e->statusCode, [401, 403, 404, 422], true) ? $e->statusCode : 503;
+
+            return response()->json(['error' => substr($e->getMessage(), 0, 200)], $status);
         } catch (\Throwable $e) {
             return response()->json(['error' => substr($e->getMessage(), 0, 200)], 503);
         }
@@ -175,15 +184,17 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             return response()->json(['error' => 'invalid session_id'], 422);
         }
         try {
             $data = $client->getLiveEvents($sessionId);
 
             return response()->json($data);
+        } catch (AiServiceException $e) {
+            $status = in_array($e->statusCode, [401, 403, 404, 422], true) ? $e->statusCode : 503;
+
+            return response()->json(['error' => substr($e->getMessage(), 0, 200)], $status);
         } catch (\Throwable $e) {
             return response()->json(['error' => substr($e->getMessage(), 0, 200)], 503);
         }
@@ -195,9 +206,7 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             abort(422, 'invalid session_id');
         }
         if (session_status() === PHP_SESSION_ACTIVE) {
@@ -221,9 +230,7 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             return response()->json(['error' => 'invalid session_id'], 422);
         }
         $validated = $request->validate([
@@ -248,9 +255,7 @@ class LiveController extends Controller
         if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
             abort(403);
         }
-        try {
-            Str::uuid($sessionId);
-        } catch (\Throwable $e) {
+        if (! Str::isUuid($sessionId)) {
             abort(422, 'invalid session_id');
         }
         try {
@@ -261,6 +266,33 @@ class LiveController extends Controller
         } catch (\Throwable $e) {
             abort(503, 'Preview unavailable');
         }
+    }
+
+    public function evidencePreview(Request $request, string $sessionId, string $filename, AiServiceClient $client)
+    {
+        $user = auth()->user();
+        if (! $user->hasAnyRole(['system_admin', 'exam_admin', 'invigilator', 'reviewer', 'auditor'])) {
+            abort(403);
+        }
+        if (! Str::isUuid($sessionId)) {
+            abort(422, 'invalid session_id');
+        }
+        if ($filename !== basename($filename) || ! preg_match('/^job_[0-9a-f-]{36}_frame_\d{6}_track_.+\.jpg$/i', $filename)) {
+            abort(404, 'Evidence unavailable');
+        }
+        $correlationId = (string) Str::uuid();
+        try {
+            $bytes = $client->getLiveEvidenceFile($sessionId, $filename, $correlationId);
+        } catch (\Throwable $e) {
+            abort(404, 'Evidence unavailable');
+        }
+        AuditHelper::log('live_evidence_accessed', 'exam_session', $sessionId, 'success', ['correlation_id' => $correlationId, 'evidence_file' => $filename]);
+
+        return response()->make($bytes, 200, [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'no-cache, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     /**

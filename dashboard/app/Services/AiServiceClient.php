@@ -52,7 +52,7 @@ class AiServiceClient
         if ($retry) {
             $client = $client->retry($this->retryAttempts, $this->retryDelayMs, function ($exception, $request) {
                 return $exception instanceof ConnectionException;
-            });
+            }, false);
         }
         if ($this->token && $this->token !== 'dev-token-change-me') {
             $client = $client->withToken($this->token);
@@ -325,6 +325,17 @@ class AiServiceClient
         }
 
         return $response->json();
+    }
+
+    public function getLiveEvidenceFile(string $sessionId, string $filename, ?string $correlationId = null): string
+    {
+        $correlationId = $correlationId ?? (string) Str::uuid();
+        $response = $this->client($correlationId)->get("/api/v1/live/{$sessionId}/evidence/".rawurlencode(basename($filename)));
+        if ($response->failed()) {
+            throw new AiServiceException($this->redact($response->body()), $response->status());
+        }
+
+        return $response->body();
     }
 
     public function mjpegChunks(callable $reader, callable $isEof, callable $isAborted, int $maxIdleAttempts = 5, ?callable $idleSleep = null): iterable

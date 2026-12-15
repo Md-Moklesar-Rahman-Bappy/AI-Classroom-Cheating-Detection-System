@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Models\AnalysisJob;
 use App\Models\DetectionEvent;
+use App\Models\EventEvidence;
 use App\Models\ProcessingMetric;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 
 class LiveSessionSyncService
 {
@@ -72,7 +74,7 @@ class LiveSessionSyncService
         $eventsImported = 0;
         try {
             $eventsPayload = $client->getLiveEvents($job->remote_job_id, $job->correlation_id);
-            $eventsImported = $this->importEvents($job, is_array($eventsPayload['events'] ?? null) ? $eventsPayload['events'] : []);
+            $eventsImported = $this->importEvents($job, is_array($eventsPayload['events'] ?? null) ? $eventsPayload['events'] : [], $client);
             $remoteEventsTotal = (int) ($eventsPayload['total'] ?? $eventsImported);
         } catch (\Throwable $e) {
             Log::warning('Live event sync failed', ['job_id' => $job->id, 'error' => $e->getMessage()]);
@@ -161,7 +163,7 @@ class LiveSessionSyncService
         return ['synced' => true, 'events_imported' => $eventsImported, 'metadata' => $metadata];
     }
 
-    private function importEvents(AnalysisJob $job, array $events): int
+    private function importEvents(AnalysisJob $job, array $events, AiServiceClient $client): int
     {
         $hasRemoteEventId = Schema::hasColumn('detection_events', 'remote_event_id');
         $imported = 0;
@@ -169,22 +171,29 @@ class LiveSessionSyncService
             if (! is_array($ev)) {
                 continue;
             }
-            $raw = (string) ($ev['event_type'] ?? $ev['event_code'] ?? 'S2');
-            $code = self::TYPE_MAP[$raw] ?? (in_array($raw, self::VALID_CODES, true) ? $raw : 'S2');
-            $remoteEventId = $ev['event_id'] ?? null;
-            if ($remoteEventId !== null && $hasRemoteEventId) {
-                $exists = DetectionEvent::where('analysis_job_id', $job->id)
-                    ->where('remote_event_id', (string) $remoteEventId)->exists();
-                if ($exists) {
-                    continue;
-                }
+            $codeValue = $ev['event_code'] ?? null;
+            if (is_string($codeValue) && in_array($codeValue, self::VALID_CODES, true)) {
+                $code = $codeValue;
+            } else {
+                $raw = (string) ($ev['event_type'] ?? 'S2');
+                $code = self::TYPE_MAP[$raw] ?? (in_array($raw, self::VALID_CODES, true) ? $raw : 'S2');
             }
-            $dup = DetectionEvent::where('analysis_job_id', $job->id)
-                ->where('event_type', $code)
-                ->where('temporary_track_id', (int) ($ev['track_id'] ?? 0))
-                ->where('started_at_frame', $ev['start_frame'] ?? null)
-                ->exists();
-            if ($dup) {
+            $remoteEventId = $ev['event_id'] ?? null;
+            $existing = null;
+            if ($remoteEventId !== null && $hasRemoteEventId) {
+                $existing = DetectionEvent::where('analysis_job_id', $job->id)
+                    ->where('remote_event_id', (string) $remoteEventId)->first();
+            }
+            if (! $existing) {
+                $existing = DetectionEvent::where('analysis_job_id', $job->id)
+                    ->where('event_type', $code)
+                    ->where('temporary_track_id', (int) ($ev['track_id'] ?? 0))
+                    ->where('started_at_frame', $ev['start_frame'] ?? null)
+                    ->first();
+            }
+            if ($existing) {
+                $this->importEvidence($job, $existing, $ev, $client);
+
                 continue;
             }
             $event = DetectionEvent::create([
@@ -203,9 +212,84 @@ class LiveSessionSyncService
             if ($remoteEventId !== null && $hasRemoteEventId) {
                 $event->forceFill(['remote_event_id' => (string) $remoteEventId])->save();
             }
+            $this->importEvidence($job, $event, $ev, $client);
             $imported++;
         }
 
         return $imported;
+    }
+
+    private function importEvidence(AnalysisJob $job, DetectionEvent $event, array $ev, AiServiceClient $client): void
+    {
+        $file = $ev['evidence_file'] ?? null;
+        if (! is_string($file) || $file === '' || $file !== basename($file)) {
+            return;
+        }
+        try {
+            $already = EventEvidence::where('detection_event_id', $event->id)
+                ->get(['debug_json'])->contains(function ($row) use ($file) {
+                    $dbg = is_string($row->debug_json) ? json_decode($row->debug_json, true) : $row->debug_json;
+
+                    return is_array($dbg) && ($dbg['evidence_file'] ?? null) === $file;
+                });
+            if ($already) {
+                if (! $event->evidence_available) {
+                    $event->update(['evidence_available' => true]);
+                }
+
+                return;
+            }
+            $bytes = null;
+            $shared = base_path('../ai-service/evidence/'.$job->remote_job_id.'/'.$file);
+            if ($job->remote_job_id && is_file($shared)) {
+                $bytes = file_get_contents($shared);
+            }
+            if ($bytes === false || $bytes === null || $bytes === '') {
+                $bytes = $client->getLiveEvidenceFile((string) $job->remote_job_id, $file, $job->correlation_id);
+            }
+            if ($bytes === false || $bytes === null || $bytes === '') {
+                return;
+            }
+            $checksum = hash('sha256', $bytes);
+            $size = @getimagesizefromstring($bytes);
+            $destDir = 'evidence/'.$job->id;
+            $destPath = $destDir.'/'.$event->id.'_'.basename($file);
+            Storage::disk('local')->makeDirectory($destDir);
+            Storage::disk('local')->put($destPath, $bytes);
+            $data = [
+                'detection_event_id' => $event->id,
+                'file_path' => $destPath,
+                'file_type' => 'snapshot',
+                'frame_number' => $event->started_at_frame ?? ($ev['start_frame'] ?? null),
+                'captured_at_seconds' => $ev['timestamp_seconds'] ?? null,
+                'width' => $size[0] ?? null,
+                'height' => $size[1] ?? null,
+                'checksum_sha256' => $checksum,
+            ];
+            if (Schema::hasColumn('event_evidence', 'event_type')) {
+                $data['event_type'] = $event->event_type;
+            }
+            if (Schema::hasColumn('event_evidence', 'bbox_json') && is_array($ev['bbox'] ?? null)) {
+                $data['bbox_json'] = json_encode($ev['bbox']);
+            }
+            if (Schema::hasColumn('event_evidence', 'debug_json')) {
+                $data['debug_json'] = json_encode([
+                    'evidence_file' => $file,
+                    'remote_event_id' => $ev['event_id'] ?? null,
+                    'source' => 'live_stream',
+                    'SHA256' => $checksum,
+                ]);
+            }
+            if (Schema::hasColumn('event_evidence', 'integrity_status')) {
+                $data['integrity_status'] = 'unverified';
+                if (Schema::hasColumn('event_evidence', 'completeness_status')) {
+                    $data['completeness_status'] = 'complete';
+                }
+            }
+            EventEvidence::create($data);
+            $event->update(['evidence_available' => true]);
+        } catch (\Throwable $e) {
+            Log::warning('Live evidence import failed', ['job_id' => $job->id, 'event_id' => $event->id, 'error' => $e->getMessage()]);
+        }
     }
 }

@@ -3,7 +3,7 @@
 @section("content")
 <div class="d-flex flex-column flex-md-row justify-content-between align-items-start gap-3 mb-4">
 <div style="min-width:0"><h1 class="h4 mb-1" style="font-weight:700;letter-spacing:-.02em">Live Session</h1><p class="text-muted mb-0 truncate" style="font-size:13px">Session: <span class="fw-medium" style="color:var(--color-text)">{{ $examSession->name ?? $sessionId }}</span> @if($examSession && $examSession->room) • {{ $examSession->room->name }} @endif • <code class="text-mono" style="font-size:11px">{{ Str::limit($sessionId,12) }}</code></p></div>
-<div class="d-flex gap-2 flex-wrap flex-shrink-0"><span class="badge bg-secondary d-inline-flex align-items-center gap-1 status-badge" id="topStatus"><i class="bi bi-broadcast" aria-hidden="true"></i> Checking…</span><a href="{{ route("live.index") }}" class="btn btn-outline-secondary btn-sm focus-ring">Back</a><form method="POST" action="{{ route("live.stop", $sessionId) }}">@csrf<button class="btn btn-sm btn-outline-danger focus-ring">Stop Monitoring</button></form></div>
+<div class="d-flex gap-2 flex-wrap flex-shrink-0"><span class="badge bg-secondary d-inline-flex align-items-center gap-1 status-badge" id="topStatus"><i class="bi bi-broadcast" aria-hidden="true"></i> Checking…</span><a href="{{ route("live.index") }}" class="btn btn-outline-secondary btn-sm focus-ring">Back</a><form method="POST" id="stopMonitoringForm" action="{{ route("live.stop", $sessionId) }}">@csrf<button type="submit" id="stopMonitoringBtn" class="btn btn-sm btn-outline-danger focus-ring">Stop Monitoring</button></form></div>
 </div>
 
 <div class="row g-4 mb-4">
@@ -35,7 +35,7 @@
 <span class="badge bg-warning text-dark status-badge" id="previewSwitchStatus" style="display:none">Switching Quality…</span>
 </div>
 <div id="previewStage" class="preview-stage bg-dark d-flex align-items-center justify-content-center" data-preview-stage>
-<img id="previewImg" src="{{ route("live.preview", $sessionId) }}" data-preview-url="{{ route("live.preview", $sessionId) }}" data-frame-url="{{ route("live.frame", $sessionId) }}" alt="Live annotated preview" class="preview-img" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain" onload="onPreviewImgLoad()" onerror="onPreviewImgError()">
+<img id="previewImg" data-preview-url="{{ route("live.preview", $sessionId) }}" data-frame-url="{{ route("live.frame", $sessionId) }}" alt="Live annotated preview" class="preview-img" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain" onload="onPreviewImgLoad()" onerror="onPreviewImgError()">
 <div id="previewLoadingIndicator" class="text-center text-white-50 p-4"><div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div><span>Loading…</span></div>
 <div id="previewFallback" style="display:none" class="text-center text-white-50 p-4">
 <i class="bi bi-camera-video-off" style="font-size:48px" aria-hidden="true"></i>
@@ -44,7 +44,7 @@
 </div>
 <div class="p-3 d-flex gap-2 flex-wrap" style="font-size:11px">
 <span class="badge bg-light text-dark border status-badge" id="previewResBadge">320×180 preview (not full-res)</span>
-<span class="badge bg-light text-dark border status-badge">MJPEG + polling health</span>
+<span class="badge bg-light text-dark border status-badge">Frame polling + health</span>
 <span class="text-muted">Separate preview from alert metadata</span>
 </div>
 </div>
@@ -96,7 +96,9 @@
 <div class="card h-100">
 <div class="card-header bg-white"><h2 class="h6 mb-0" style="font-size:11px;letter-spacing:.06em;text-transform:uppercase"><i class="bi bi-file-earmark me-2" aria-hidden="true"></i>Evidence Preview</h2></div>
 <div class="card-body text-center">
-<div class="bg-light rounded d-flex align-items-center justify-content-center mb-3" style="height:120px"><i class="bi bi-image text-muted" style="font-size:32px" aria-hidden="true"></i></div>
+<div id="evidencePlaceholder" class="bg-light rounded d-flex align-items-center justify-content-center mb-3" style="height:120px"><i class="bi bi-image text-muted" style="font-size:32px" aria-hidden="true"></i></div>
+<img id="evidenceImg" alt="Latest event evidence snapshot" class="img-fluid rounded mb-3" style="display:none;max-height:260px;object-fit:contain">
+<p class="text-muted mb-2" id="evidenceCaption" style="font-size:13px">No evidence yet — qualifying events will appear here.</p>
 <p class="text-muted" style="font-size:13px">Incident evidence (snapshot, not every frame) — protected via authorized controller, no absolute path.</p>
 <div class="alert alert-warning py-2 mb-0" style="font-size:11px">Evidence preview for latest event — polling fallback if MJPEG fails.</div>
 </div>
@@ -153,9 +155,11 @@ const LABELS={
  monitoring_stopped:{label:"Monitoring Stopped",cls:"bg-dark",hint:"Monitoring has stopped and the camera was released. Start a new session from Live Monitoring to resume."}
 };
 let prevStatus="";
-let lastEmitted=-1, lastSeq=-1, lastProgressAt=Date.now(), mjpegAttempts=0, nextRetryAt=0, previewMode='mjpeg', lastFallbackSeq=-1;
+let lastEmitted=-1, lastSeq=-1, lastProgressAt=Date.now(), mjpegAttempts=0, nextRetryAt=0, previewMode='fallback', lastFallbackSeq=-1;
+let frameTimer=null, frameInFlight=false, lastFrameSeq=-1, lastFrameObjUrl=null, frameReceivedAt=0, frameTimes=[];
 let frameUrl="{{ route('live.frame', ':id') }}".replace(':id',sessionId);
 let previewQualityUrl="{{ route('live.preview-quality', ':id') }}".replace(':id',sessionId);
+let evidenceUrlBase="{{ route('live.evidence', [$sessionId, 'FILE']) }}".replace('FILE','');
 let currentPreviewProfile="{{ $previewProfile ?? 'low' }}";
 let switchingPreview=false;
 const PROFILE_RES={low:'320×180',medium:'480×360',high:'640×480'};
@@ -165,14 +169,14 @@ async function onPreviewQualityChange(ev){
   let st=document.getElementById('previewSwitchStatus');st.style.display='';st.textContent='Switching Quality to '+want+'…';setBadge('previewStateBadge','Preview: Switching Quality to '+want,'bg-warning text-dark');
  try{
   let token=document.querySelector('meta[name="csrf-token"]').content;
-  let r=await fetch(previewQualityUrl,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':token,'X-Correlation-Id':crypto.randomUUID()},body:JSON.stringify({preview_profile:want})});
+   let r=await fetchWithTimeout(previewQualityUrl,10000,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':token,'X-Correlation-Id':crypto.randomUUID()},body:JSON.stringify({preview_profile:want})});
   if(!r.ok)throw new Error('preview-quality '+r.status);
   let j=await r.json();currentPreviewProfile=j.preview_profile||want;switchingPreview=true;
   document.getElementById('livePreviewSelected').textContent=currentPreviewProfile+' — '+(PROFILE_RES[currentPreviewProfile]||'');
   let hr=document.getElementById('previewHeaderRes');if(hr)hr.textContent='('+(PROFILE_RES[currentPreviewProfile]||'')+')';
    let rb=document.getElementById('previewResBadge');if(rb)rb.textContent=(PROFILE_RES[currentPreviewProfile]||'')+' preview (not full-res)';
    let ri=document.getElementById('previewResolutionIndicator');if(ri)ri.textContent=(PROFILE_RES[currentPreviewProfile]||'');
-   lastProgressAt=Date.now();restartMjpeg(Date.now());
+   lastProgressAt=Date.now();if(previewMode==='mjpeg'){restartMjpeg(Date.now());}else{lastFrameSeq=-1;frameReceivedAt=0;}
  }catch(e){sel.value=prev;setBadge('previewStateBadge','Preview: quality switch failed — keeping '+prev,'bg-warning text-dark');}
  finally{st.style.display='none';}
 }
@@ -263,7 +267,7 @@ window.togglePreviewFullscreen=togglePreviewFullscreen;
 window.enterPreviewFullscreen=enterPreviewFullscreen;
 window.exitPreviewFullscreen=exitPreviewFullscreen;
 function backoffMs(n){return Math.min(1000*Math.pow(2,Math.max(0,n-1)),8000);}
-function onPreviewImgError(){if(previewMode==='fallback'){document.getElementById('previewFallback').style.display='block';let f=document.getElementById('previewImg');if(f)f.style.display='none';return;}lastProgressAt=Date.now()-5000;showPreviewFallback('Preview connection lost — reconnecting…');}
+function onPreviewImgError(){if(previewMode==='fallback'){return;}lastProgressAt=Date.now()-5000;showPreviewFallback('Preview connection lost — reconnecting…');}
 function restartMjpeg(now){let img=document.getElementById('previewImg');let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=now+backoffMs(mjpegAttempts);previewMode='mjpeg';if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+now;img.style.display='';let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';let f=document.getElementById('previewFallback');if(f)f.style.display='none';setBadge('previewStateBadge','Preview: reconnecting','bg-warning text-dark');}
 function showLatestFrameFallback(seq){previewMode='fallback';let img=document.getElementById('previewImg');let f=document.getElementById('previewFallback');if(seq>=0&&seq!==lastFallbackSeq){lastFallbackSeq=seq;img.src=frameUrl+(frameUrl.includes('?')?'&':'?')+'seq='+seq;}if(img.getAttribute('src')){img.style.display='';if(f)f.style.display='none';}setBadge('previewStateBadge','Preview: latest frame (degraded)','bg-warning text-dark');}
 function setBadge(id,text,cls){let el=document.getElementById(id);if(!el)return;el.textContent=text;el.className='badge '+cls+' status-badge';if(id==='previewStateBadge'){let cs=document.getElementById('previewConnectionStatus');if(cs){cs.textContent=text;cs.className='badge '+cls+' status-badge';}}}
@@ -276,11 +280,23 @@ function fallbackStatus(j){
  return 'session_created';
 }
 function showPreviewFallback(msg){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';if(f)f.style.display='block';if(img)img.style.display='none';if(msg)document.getElementById('previewFallbackText').textContent=msg;setBadge('previewStateBadge','Preview: Preview Unavailable','bg-danger');}
-function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';previewMode='mjpeg';if(f)f.style.display='none';if(img&&img.style.display==='none'){let base=img.getAttribute('data-preview-url');mjpegAttempts++;nextRetryAt=Date.now()+backoffMs(mjpegAttempts);if(base)img.src=base+(base.includes('?')?'&':'?')+'retry='+Date.now();img.style.display='';}setBadge('previewStateBadge','Preview: Receiving Frames','bg-success');}
+function hidePreviewFallback(){let f=document.getElementById('previewFallback');let img=document.getElementById('previewImg');let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';previewMode='fallback';if(f)f.style.display='none';if(img)img.style.display='';setBadge('previewStateBadge','Preview: Receiving Frames','bg-success');}
+function fetchWithTimeout(url,timeoutMs,options){
+ let controller=new AbortController();
+ let timer=setTimeout(function(){controller.abort();},timeoutMs);
+ let opts=Object.assign({},options||{});
+ opts.signal=controller.signal;
+ return fetch(url,opts).then(function(r){clearTimeout(timer);return r;},function(err){clearTimeout(timer);throw err;});
+}
+let pollTimer=null,pollInFlight=false,pollSeq=0;
 async function pollLive(){
+ if(pollInFlight)return;
+ pollInFlight=true;
+ let mySeq=++pollSeq;
+ try{
  let j=null;
  try{
-  let h=await fetch(healthUrl,{headers:{"X-Correlation-Id":crypto.randomUUID()}});
+  let h=await fetchWithTimeout(healthUrl,5000,{headers:{"X-Correlation-Id":crypto.randomUUID()}});
   if(!h.ok)throw new Error('health '+h.status);
   j=await h.json();
  }catch(e){
@@ -298,11 +314,11 @@ async function pollLive(){
   document.getElementById('liveAlertLatency').textContent='Unavailable';
   document.getElementById('liveLastFrame').textContent='Unavailable';
   document.getElementById('liveFrames').textContent='Unavailable';
-  let hint=document.getElementById('liveHint');hint.className='alert alert-danger py-2 mt-3 mb-0';hint.textContent='Cannot reach the AI service health endpoint. Check that the AI service is running, then reload this page. The preview cannot be trusted while health is unavailable.';
-  let bar=document.getElementById('liveProgress');bar.style.width='100%';bar.className='progress-bar bg-danger progress-bar-striped';
-  showPreviewFallback('Preview unavailable: AI service health is unreachable. Check the AI service and reload.');
-  return;
- }
+   let hint=document.getElementById('liveHint');hint.className='alert alert-danger py-2 mt-3 mb-0';hint.textContent='Health Unavailable: cannot reach the session health endpoint (request failed or timed out after 5s). The preview uses short frame-polling requests and is independent of health. Polling retries automatically; if this persists while frames move, check the AI service connection and server load.';
+   let bar=document.getElementById('liveProgress');bar.style.width='100%';bar.className='progress-bar bg-danger progress-bar-striped';
+   // Health failure must not hide a flowing MJPEG preview.
+  }
+  if(j&&mySeq===pollSeq){
  let d=j.diagnostics||{};let m=j.metrics||{};
  let key=d.display_status||fallbackStatus(j);
  let meta=LABELS[key]||LABELS.session_created;
@@ -310,7 +326,7 @@ async function pollLive(){
  setBadge('monStatus',key==='monitoring_stopped'?'Stopped':(key==='ai_processing'||key==='frames_receiving')?'Monitoring':meta.label,key==='monitoring_stopped'?'bg-dark':meta.cls);
  setBadge('topStatus',meta.label,meta.cls);
    document.getElementById('liveFps').textContent=((m.processing_fps||m.fps||0)>0&&(d.frames_processed||0)>0)?Number(m.processing_fps||m.fps).toFixed(1):'Unavailable';
-   document.getElementById('livePreviewFps').textContent=((d.preview_fps||m.preview_fps||0)>0&&(d.preview_frames_emitted||0)>0)?Number(d.preview_fps||m.preview_fps).toFixed(1):'Unavailable';
+    let measuredFps=measuredPreviewFps();document.getElementById('livePreviewFps').textContent=((d.preview_fps||m.preview_fps||0)>0&&(d.preview_frames_emitted||0)>0)?Number(d.preview_fps||m.preview_fps).toFixed(1):(measuredFps>0?measuredFps.toFixed(1):'Unavailable');
    let prof=d.preview_profile||m.preview_profile||currentPreviewProfile;
    if(prof){currentPreviewProfile=prof;let sel2=document.getElementById('previewQualitySelect');if(sel2&&document.activeElement!==sel2)sel2.value=prof;}
    let selRes=d.selected_preview_resolution||d.preview_resolution||((d.preview_width&&d.preview_height)?(d.preview_width+'×'+d.preview_height):(PROFILE_RES[prof]||null));
@@ -340,24 +356,61 @@ async function pollLive(){
   let nowMs=Date.now();
   if(emitted>lastEmitted||seq>lastSeq){lastEmitted=Math.max(lastEmitted,emitted);lastSeq=Math.max(lastSeq,seq);lastProgressAt=nowMs;if(previewMode==='mjpeg')mjpegAttempts=0;}
   let activePreview=(key==='ai_processing'||key==='frames_receiving');
-  let stalledPreview=activePreview&&((nowMs-lastProgressAt)>4000);
-   if(key==='monitoring_stopped'){if(isPreviewFullscreen())exitPreviewFullscreen();let img=document.getElementById('previewImg');if(img&&img.getAttribute('src'))img.removeAttribute('src');showPreviewFallback(meta.label+': '+meta.hint);}
-  else if(activePreview&&!stalledPreview){
-   if(previewMode==='fallback'){
-    if(mjpegAttempts<5&&nowMs>=nextRetryAt){restartMjpeg(nowMs);}
-    else{showLatestFrameFallback(seq);}
-   }else{hidePreviewFallback();}
-  }
-  else if(activePreview&&stalledPreview){
-   if(previewMode==='mjpeg'&&mjpegAttempts<5&&nowMs>=nextRetryAt){restartMjpeg(nowMs);}
-   else{showLatestFrameFallback(seq);let ft=document.getElementById('previewFallbackText');if(ft&&seq<0)ft.textContent='Preview stalled — showing latest frame when available. AI processing continues.';}
+   if(key==='monitoring_stopped'){stopFramePolling();if(isPreviewFullscreen())exitPreviewFullscreen();let img=document.getElementById('previewImg');if(img&&img.getAttribute('src'))img.removeAttribute('src');showPreviewFallback(meta.label+': '+meta.hint);}
+  else if(activePreview){
+   if(frameReceivedAt>0&&(nowMs-frameReceivedAt)<=6000){hidePreviewFallback();}
+   else if(frameReceivedAt===0){showPreviewFallback('Connecting to camera… frames have not arrived yet.');setBadge('previewStateBadge','Preview: Connecting…','bg-warning text-dark');}
+   else{showPreviewFallback('Preview frames stalled — AI processing continues; checking session health…');}
   }
   else{showPreviewFallback(meta.label+': '+meta.hint);}
- prevStatus=key;
- try{let ev=await fetch(eventsUrl,{headers:{"X-Correlation-Id":crypto.randomUUID()}});if(ev.ok){let j2=await ev.json();document.getElementById('eventCount').textContent=j2.total;let tb=document.getElementById('liveEvents');if(j2.total>0){tb.innerHTML=j2.events.map(e=>`<tr><td><span class="badge bg-danger status-badge">${e.event_type}</span></td><td><span class="badge bg-dark status-badge">ID:${e.track_id}</span></td><td style="font-size:12px">${e.explanation?e.explanation.substring(0,40):'—'}</td><td style="font-size:11px">${e.start_frame}</td></tr>`).join('')}}}catch(e){}
+  prevStatus=key;
+  if(key==='monitoring_stopped'&&pollTimer){clearInterval(pollTimer);pollTimer=null;}
+  }
+  if(mySeq===pollSeq){
+   try{let ev=await fetchWithTimeout(eventsUrl,5000,{headers:{"X-Correlation-Id":crypto.randomUUID()}});if(ev.ok){let j2=await ev.json();document.getElementById('eventCount').textContent=j2.total;updateEvidencePanel(j2.events);let tb=document.getElementById('liveEvents');if(j2.total>0){tb.innerHTML=j2.events.map(e=>`<tr><td><span class="badge bg-danger status-badge">${e.event_type}</span></td><td><span class="badge bg-dark status-badge">ID:${e.track_id}</span></td><td style="font-size:12px">${e.explanation?e.explanation.substring(0,40):'—'}</td><td style="font-size:11px">${e.start_frame}</td></tr>`).join('')}}}catch(e){/* keep previous events; next poll retries */}
+  }
+ }finally{if(mySeq===pollSeq)pollInFlight=false;}
 }
-pollLive();
-setInterval(pollLive,2000);
+function measuredPreviewFps(){let now=Date.now();while(frameTimes.length&&now-frameTimes[0]>2000)frameTimes.shift();if(frameTimes.length<2)return 0;let span=(frameTimes[frameTimes.length-1]-frameTimes[0])/1000;return span>0?(frameTimes.length-1)/span:0;}
+function stopFramePolling(){if(frameTimer){clearInterval(frameTimer);frameTimer=null;}}
+async function pollFrame(){
+ if(frameInFlight)return;
+ frameInFlight=true;
+ try{
+  let r=await fetchWithTimeout(frameUrl+(frameUrl.includes('?')?'&':'?')+'_='+Date.now(),4000,{cache:'no-store',headers:{"X-Correlation-Id":crypto.randomUUID()}});
+  if(!r.ok)return;
+  let seqHeader=r.headers.get('X-Preview-Sequence');
+  let seq=seqHeader==null?null:parseInt(seqHeader,10);
+  if(seq!==null&&seq===lastFrameSeq)return;
+  let blob=await r.blob();
+  if(!blob||blob.size===0)return;
+  let url=URL.createObjectURL(blob);
+  let img=document.getElementById('previewImg');if(!img){URL.revokeObjectURL(url);return;}
+  img.src=url;img.style.display='';
+  if(lastFrameObjUrl)URL.revokeObjectURL(lastFrameObjUrl);
+  lastFrameObjUrl=url;if(seq!==null)lastFrameSeq=seq;
+  frameReceivedAt=Date.now();frameTimes.push(frameReceivedAt);if(frameTimes.length>100)frameTimes.shift();
+  let fb=document.getElementById('previewFallback');if(fb)fb.style.display='none';
+  let ld=document.getElementById('previewLoadingIndicator');if(ld)ld.style.display='none';
+  setBadge('previewStateBadge','Preview: Receiving Frames','bg-success');
+ }catch(e){/* next tick retries; keep last good frame */}
+ finally{frameInFlight=false;}
+}
+function updateEvidencePanel(events){
+ let list=(events||[]).filter(function(e){return e&&e.evidence_file&&e.has_evidence;});
+ let img=document.getElementById('evidenceImg');let ph=document.getElementById('evidencePlaceholder');let cap=document.getElementById('evidenceCaption');
+ if(!img||!list.length)return;
+ let ev=list[list.length-1];
+ if(img.dataset.evidenceFile!==ev.evidence_file){img.dataset.evidenceFile=ev.evidence_file;img.src=evidenceUrlBase+encodeURIComponent(ev.evidence_file);}
+ img.style.display='';if(ph)ph.style.display='none';
+ if(cap)cap.textContent=(ev.event_type||ev.event_code||'Event')+' · Track '+(ev.track_id==null?0:ev.track_id)+' · Frame '+(ev.start_frame==null?'—':ev.start_frame);
+}
+let stopSubmitting=false;
+let stopForm=document.getElementById('stopMonitoringForm');
+if(stopForm)stopForm.addEventListener('submit',function(ev){if(stopSubmitting){ev.preventDefault();return;}stopSubmitting=true;stopFramePolling();if(pollTimer){clearInterval(pollTimer);pollTimer=null;}let img=document.getElementById('previewImg');if(img){img.removeAttribute('src');if(lastFrameObjUrl){URL.revokeObjectURL(lastFrameObjUrl);lastFrameObjUrl=null;}}let b=document.getElementById('stopMonitoringBtn');if(b){b.disabled=true;b.textContent='Stopping…';}});
+function startPolling(){if(pollTimer)return;pollLive();pollTimer=setInterval(pollLive,2000);}
+startPolling();
+frameTimer=setInterval(pollFrame,250);pollFrame();
 </script>
 @endpush
 @endsection

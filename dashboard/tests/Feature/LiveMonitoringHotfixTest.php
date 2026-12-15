@@ -1,6 +1,9 @@
 <?php
 
 use App\Models\AnalysisJob;
+use App\Models\AuditLog;
+use App\Models\DetectionEvent;
+use App\Models\EventEvidence;
 use App\Models\ExamSession;
 use App\Models\ModelVersion;
 use App\Models\ProcessingMetric;
@@ -8,6 +11,7 @@ use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
@@ -372,4 +376,167 @@ test('live sync stores detection counters and preview delivery status', function
         ->and($meta['frames_with_person'])->toBe(40)
         ->and($meta['tracks_seen'])->toBe(2)
         ->and($meta['orientation_method'])->toBe('hybrid-v1');
+});
+
+function liveEvidenceFilename(): string
+{
+    return 'job_'.(string) Str::uuid().'_frame_000042_track_t4_D2_'.(string) Str::uuid().'.jpg';
+}
+
+function tinyJpegBytes(): string
+{
+    return base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAQABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAADv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==');
+}
+
+test('live stop upstream failure does not mark job stopped and audits failure', function () {
+    $job = makeLiveJob($this);
+    Http::fake([
+        '*/live/*/stop' => Http::response(['detail' => 'upstream exploded'], 500),
+    ]);
+
+    $this->actingAs($this->admin)
+        ->post(route('live.stop', $job->remote_job_id))
+        ->assertRedirect(route('live.show', $job->remote_job_id))
+        ->assertSessionHasErrors('live');
+
+    $fresh = $job->fresh();
+    expect($fresh->status)->toBe('processing')
+        ->and($fresh->remote_status)->toBe('monitoring');
+    $this->assertDatabaseHas('audit_logs', [
+        'action' => 'live_stop', 'target_id' => $job->remote_job_id, 'result' => 'failure',
+    ]);
+});
+
+test('live stop is idempotent when posted twice', function () {
+    $job = makeLiveJob($this);
+    $stoppedPayload = liveHealthPayload(['state' => 'stopped']);
+    $stoppedPayload['diagnostics']['stopped_at'] = now()->timestamp;
+    Http::fake([
+        '*/live/*/stop' => Http::response(['session_id' => $job->remote_job_id, 'status' => 'stopped'], 200),
+        '*/live/*/health' => Http::response($stoppedPayload, 200),
+        '*/live/*/events' => Http::response(['total' => 0, 'events' => []], 200),
+    ]);
+
+    $this->actingAs($this->admin)->post(route('live.stop', $job->remote_job_id))->assertRedirect(route('live.index'));
+    $this->actingAs($this->admin)->post(route('live.stop', $job->remote_job_id))->assertRedirect(route('live.index'));
+
+    expect($job->fresh()->status)->toBe('cancelled')
+        ->and($job->fresh()->remote_status)->toBe('stopped');
+});
+
+test('live stop treats unknown remote session as already stopped', function () {
+    $job = makeLiveJob($this);
+    Http::fake([
+        '*/live/*/stop' => Http::response(['detail' => 'session not found'], 404),
+        '*/live/*/health' => Http::response(['detail' => 'session not found'], 404),
+        '*/live/*/events' => Http::response(['detail' => 'session not found'], 404),
+    ]);
+
+    $this->actingAs($this->admin)->post(route('live.stop', $job->remote_job_id))
+        ->assertRedirect(route('live.index'))
+        ->assertSessionHas('success');
+
+    expect($job->fresh()->status)->toBe('cancelled')
+        ->and($job->fresh()->remote_status)->toBe('stopped');
+});
+
+test('live health upstream not found maps to 404 json', function () {
+    Http::fake([
+        '*/live/*/health' => Http::response(['detail' => 'session not found'], 404),
+    ]);
+
+    $this->actingAs($this->admin)->get(route('live.health', (string) Str::uuid()))
+        ->assertStatus(404)
+        ->assertJsonStructure(['error']);
+});
+
+test('live health upstream server error maps to 503 json', function () {
+    Http::fake([
+        '*/live/*/health' => Http::response(['detail' => 'boom'], 500),
+    ]);
+
+    $this->actingAs($this->admin)->get(route('live.health', (string) Str::uuid()))
+        ->assertStatus(503)
+        ->assertJsonStructure(['error']);
+});
+
+test('live evidence preview proxies jpeg bytes to authorized role and audits access', function () {
+    $sessionId = (string) Str::uuid();
+    $filename = liveEvidenceFilename();
+    $jpeg = tinyJpegBytes();
+    Http::fake([
+        '*/live/*/evidence/*' => Http::response($jpeg, 200, ['Content-Type' => 'image/jpeg']),
+    ]);
+
+    $response = $this->actingAs($this->admin)->get(route('live.evidence', [$sessionId, $filename]));
+
+    $response->assertStatus(200)
+        ->assertHeader('Content-Type', 'image/jpeg');
+    expect($response->getContent())->toBe($jpeg);
+    $this->assertDatabaseHas('audit_logs', [
+        'action' => 'live_evidence_accessed', 'target_id' => $sessionId, 'result' => 'success',
+    ]);
+});
+
+test('live evidence preview rejects bad filename and unauthorized role', function () {
+    $sessionId = (string) Str::uuid();
+
+    $this->actingAs($this->admin)->get(route('live.evidence', [$sessionId, 'not-evidence.jpg']))
+        ->assertStatus(404);
+
+    $user = User::factory()->create();
+    $this->actingAs($user)->get(route('live.evidence', [$sessionId, liveEvidenceFilename()]))
+        ->assertStatus(403);
+});
+
+test('live sync imports phone event evidence idempotently', function () {
+    Storage::fake('local');
+    $job = makeLiveJob($this);
+    $filename = liveEvidenceFilename();
+    $jpeg = tinyJpegBytes();
+    Http::fake([
+        '*/live/*/health' => Http::response(liveHealthPayload(), 200),
+        '*/live/*/events' => Http::response(['total' => 1, 'events' => [[
+            'event_id' => (string) Str::uuid(), 'track_id' => 4,
+            'event_type' => 'Mobile Phone Detected', 'event_code' => 'D2',
+            'start_frame' => 42, 'end_frame' => 42,
+            'explanation' => 'Mobile phone detected', 'timestamp_seconds' => 3.5,
+            'bbox' => ['x_min' => 60, 'y_min' => 40, 'x_max' => 90, 'y_max' => 70],
+            'has_evidence' => true, 'evidence_file' => $filename,
+        ]]], 200),
+        '*/live/*/evidence/*' => Http::response($jpeg, 200, ['Content-Type' => 'image/jpeg']),
+    ]);
+
+    $this->actingAs($this->admin)->post(route('analysis-jobs.sync', $job))->assertRedirect();
+    $this->actingAs($this->admin)->post(route('analysis-jobs.sync', $job))->assertRedirect();
+
+    expect(DetectionEvent::where('analysis_job_id', $job->id)->count())->toBe(1);
+    $event = DetectionEvent::where('analysis_job_id', $job->id)->first();
+    expect($event->event_type)->toBe('D2')
+        ->and($event->started_at_frame)->toBe(42)
+        ->and($event->evidence_available)->toBeTrue();
+
+    expect(EventEvidence::where('detection_event_id', $event->id)->count())->toBe(1);
+    $evidence = EventEvidence::where('detection_event_id', $event->id)->first();
+    expect($evidence->checksum_sha256)->toBe(hash('sha256', $jpeg));
+    $debug = is_string($evidence->debug_json) ? json_decode($evidence->debug_json, true) : $evidence->debug_json;
+    expect($debug['evidence_file'])->toBe($filename);
+    Storage::disk('local')->assertExists($evidence->file_path);
+});
+
+test('live show page uses frame polling primary preview evidence panel and guarded stop', function () {
+    $job = makeLiveJob($this);
+
+    $this->actingAs($this->admin)->get(route('live.show', $job->remote_job_id))
+        ->assertStatus(200)
+        ->assertSee('id="previewImg" data-preview-url=', false)
+        ->assertSee('data-frame-url=', false)
+        ->assertSee("previewMode='fallback'", false)
+        ->assertSee('pollFrame', false)
+        ->assertSee('updateEvidencePanel', false)
+        ->assertSee('id="evidenceImg"', false)
+        ->assertSee('id="evidenceCaption"', false)
+        ->assertSee('No evidence yet', false)
+        ->assertSee('stopSubmitting', false)
+        ->assertSee('Stopping…', false);
 });

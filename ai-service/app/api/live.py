@@ -2,9 +2,10 @@ import queue
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from ..config.settings import settings
 from ..inputs.camera_config import CameraSourceConfig, SourceState
@@ -317,6 +318,30 @@ def live_health(session_id: str, request: Request, auth=Depends(require_auth)):
     }
 
 
+def _live_event_payload(sess, e):
+    ev_id = getattr(e, "event_id", None) or str(uuid.uuid4())
+    start = getattr(e, "start_frame", None)
+    if start is None:
+        start = getattr(e, "frame_number", 0)
+    end = getattr(e, "end_frame", None)
+    if end is None:
+        end = start
+    evidence_file = getattr(sess, "evidence_by_event", {}).get(ev_id)
+    return {
+        "event_id": ev_id,
+        "track_id": getattr(e, "track_id", 0) or 0,
+        "event_type": getattr(e, "event_type", "unknown"),
+        "event_code": getattr(e, "event_code", ""),
+        "start_frame": start,
+        "end_frame": end,
+        "explanation": getattr(e, "explanation", "") or getattr(e, "event_type", ""),
+        "timestamp_seconds": getattr(e, "timestamp_seconds", None),
+        "bbox": getattr(e, "bbox", None),
+        "has_evidence": bool(evidence_file),
+        "evidence_file": evidence_file,
+    }
+
+
 @router.get("/live/{session_id}/events")
 def live_events(session_id: str, request: Request, auth=Depends(require_auth)):
     try:
@@ -329,18 +354,38 @@ def live_events(session_id: str, request: Request, auth=Depends(require_auth)):
     return {
         "session_id": session_id,
         "total": len(sess.events),
-        "events": [
-            {
-                "event_id": getattr(e, "event_id", str(uuid.uuid4())),
-                "track_id": getattr(e, "track_id", 0),
-                "event_type": getattr(e, "event_type", "unknown"),
-                "start_frame": getattr(e, "start_frame", 0),
-                "end_frame": getattr(e, "end_frame", 0),
-                "explanation": getattr(e, "explanation", ""),
-            }
-            for e in sess.events
-        ],
+        "events": [_live_event_payload(sess, e) for e in sess.events],
     }
+
+
+@router.get("/live/{session_id}/evidence/{filename}")
+def live_evidence_file(
+    session_id: str, filename: str, request: Request, auth=Depends(require_auth)
+):
+    try:
+        uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid session_id")
+    sess = get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="session not found")
+    known = set(getattr(sess, "evidence_by_event", {}).values())
+    safe_name = Path(filename).name
+    if safe_name != filename or safe_name not in known:
+        raise HTTPException(status_code=404, detail="evidence not found")
+    base = (Path(settings.evidence_dir) / session_id).resolve()
+    target = (base / safe_name).resolve()
+    if target.parent != base or not target.is_file():
+        raise HTTPException(status_code=404, detail="evidence not found")
+    _audit("live_evidence_accessed", session_id, request)
+    return FileResponse(
+        target,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/live/{session_id}/preview")
