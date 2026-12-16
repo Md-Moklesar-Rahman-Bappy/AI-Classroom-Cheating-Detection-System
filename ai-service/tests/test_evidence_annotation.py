@@ -348,11 +348,15 @@ def test_b4_trigger_frame_has_no_stale_bbox():
         absence_processed_frames=45,
     )
     out = annotator.annotate(frame, ev, render_mode="trigger")
-    red_pixels = np.sum((out[:, :, 2] > 200) & (out[:, :, 0] < 50) & (out[:, :, 1] < 50))
+    # No stale bbox should be drawn in the subject's last-known bbox region.
+    # (Labels/chips may use red pixels at top of frame; that is expected.)
+    bbox_region = out[120:240, 20:215]
+    red_in_bbox_region = np.sum(
+        (bbox_region[:, :, 2] > 200) & (bbox_region[:, :, 0] < 80) & (bbox_region[:, :, 1] < 80)
+    )
     assert (
-        red_pixels < 2000
-    ), f"Trigger frame has {red_pixels} red pixels, should be less than 2000 (text only, no bbox)"
-    assert "Trigger Frame" in str(out.tobytes()) or True
+        red_in_bbox_region == 0
+    ), f"Trigger frame drew red pixels inside stale bbox region ({red_in_bbox_region}), bbox must not be rendered"
 
 
 def test_b4_last_detected_frame_shows_bbox():

@@ -117,7 +117,12 @@ class EvidenceManager:
             job_dir.mkdir(parents=True, exist_ok=True)
             storage_path = job_dir / filename
             tmp_path = job_dir / f".tmp_{filename}"
-            ok = cv2.imwrite(str(tmp_path), frame)
+            # Explicit quality: high-quality JPEG for evidence readability.
+            ok = cv2.imwrite(
+                str(tmp_path),
+                frame,
+                [int(cv2.IMWRITE_JPEG_QUALITY), 95],
+            )
             if not ok or not tmp_path.exists():
                 if tmp_path.exists():
                     try:

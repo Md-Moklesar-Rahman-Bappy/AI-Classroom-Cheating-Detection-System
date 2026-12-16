@@ -11,6 +11,7 @@ from .boxes import (
     PHONE_COLOR,
     TRACKING_LOST_COLOR,
     UNCERTAIN_COLOR,
+    adaptive_style,
     draw_dashed_rectangle,
     draw_head_roi,
     draw_label_chip,
@@ -78,6 +79,8 @@ class BoundingBoxRenderer:
             return annotator.annotate(frame, evidence_event, tracks=tracks, detections=detections)
         out = frame.copy()
         h, w = out.shape[:2]
+        _, box_thickness, _, _ = adaptive_style(out.shape, base_scale=0.5, base_thickness=2)
+        box_thickness = max(2, box_thickness)
         active_event_tids = set()
         event_by_tid = {}
         if behavior_events:
@@ -102,11 +105,11 @@ class BoundingBoxRenderer:
                 x2, y2 = min(w - 1, x2), min(h - 1, y2)
                 if x2 <= x1 or y2 <= y1:
                     continue
-                cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
                 label = f"{det.class_name} {det.confidence:.2f}"
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
                 rect = draw_label_chip(
-                    out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels
+                    out, x1, chip_y, label, color, occupied=occupied_labels
                 )
                 occupied_labels.append(rect)
         else:
@@ -117,10 +120,10 @@ class BoundingBoxRenderer:
                 x2, y2 = min(w - 1, x2), min(h - 1, y2)
                 if x2 <= x1 or y2 <= y1:
                     continue
-                cv2.rectangle(out, (x1, y1), (x2, y2), PHONE_COLOR, 2)
+                cv2.rectangle(out, (x1, y1), (x2, y2), PHONE_COLOR, box_thickness)
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
                 rect = draw_label_chip(
-                    out, x1, chip_y, f"phone {det.confidence:.2f}", PHONE_COLOR, scale=0.45
+                    out, x1, chip_y, f"phone {det.confidence:.2f}", PHONE_COLOR, occupied=occupied_labels
                 )
                 occupied_labels.append(rect)
 
@@ -142,13 +145,13 @@ class BoundingBoxRenderer:
                 sup_by_state = status.get("supporting_by_state") or {}
                 quality = getattr(obs, "measurement_quality", None) if obs else None
                 if ev is not None and getattr(ev, "event_code", "") == "S3":
-                    draw_dashed_rectangle(out, x1, y1, x2, y2, TRACKING_LOST_COLOR, 2)
+                    draw_dashed_rectangle(out, x1, y1, x2, y2, TRACKING_LOST_COLOR, box_thickness)
                     color = TRACKING_LOST_COLOR
                     label = f"ID:{tid} Tracking Lost (diagnostic)"
                 elif ev is not None:
                     code = getattr(ev, "event_code", "B1")
                     color = EVIDENCE_COLORS.get(code, INCIDENT_COLOR)
-                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
                     sup = getattr(ev, "supporting_observations", None)
                     if sup is None:
                         sup = sup_by_state.get(getattr(ev, "trigger_orientation_state", ""), "")
@@ -157,16 +160,16 @@ class BoundingBoxRenderer:
                     # Insufficient evidence: gray, quality shown, never
                     # rendered as accumulating/confirmed behaviour.
                     color = UNCERTAIN_COLOR
-                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
                     label = f"ID:{tid} {obs.orientation_state} q:{quality}"
                 elif obs and obs.orientation_state in ("left", "right", "backward"):
                     color = ACCUMULATING_COLOR
-                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
                     sup = sup_by_state.get(obs.orientation_state, 0)
                     label = f"ID:{tid} {obs.orientation_state} q:{quality} sup:{sup}"
                 else:
                     color = PERSON_COLOR
-                    cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+                    cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
                     state = obs.orientation_state if obs else "forward"
                     label = f"ID:{tid} {state} q:{quality}" if quality else f"ID:{tid} {state}"
 
@@ -179,11 +182,11 @@ class BoundingBoxRenderer:
                         ) or obs.supporting_geometry.get("face_bbox")
                         head_source = head_source or obs.supporting_geometry.get("head_roi_source")
                     if head_bbox:
-                        draw_head_roi(out, head_bbox, head_source, 2)
+                        draw_head_roi(out, head_bbox, head_source, box_thickness)
 
                 chip_y = y1 - 24 if y1 - 24 >= 0 else y1 + 2
                 rect = draw_label_chip(
-                    out, x1, chip_y, label, color, scale=0.45, occupied=occupied_labels
+                    out, x1, chip_y, label, color, occupied=occupied_labels
                 )
                 occupied_labels.append(rect)
         return out

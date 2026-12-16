@@ -11,6 +11,19 @@ TRACKING_LOST_COLOR = (160, 160, 160)
 PHONE_COLOR = (255, 0, 255)
 UNCERTAIN_COLOR = (180, 180, 180)
 SCENE_COLOR = (0, 255, 255)
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+
+def adaptive_style(frame_shape, base_scale=0.5, base_thickness=1):
+    """Return (scale, thickness, pad, line_gap) tuned to frame size for readability."""
+    h = int(frame_shape[0]) if frame_shape is not None else 360
+    # Reference 360p; scale up for larger frames, clamp for very small.
+    factor = max(0.75, min(2.2, h / 360.0))
+    scale = max(0.42, min(1.1, base_scale * factor))
+    thickness = max(1, min(3, int(round(base_thickness * factor))))
+    pad = max(4, int(round(4 * factor)))
+    line_gap = max(2, int(round(3 * factor)))
+    return scale, thickness, pad, line_gap
 
 
 def draw_dashed_rectangle(frame, x1, y1, x2, y2, color, thickness=2, dash=9, gap=6):
@@ -70,31 +83,51 @@ def clamp_chip_origin(frame_shape, x, y_top, text_w, text_h, pad=4):
     return lx, ly, box_w, box_h
 
 
-def draw_label_chip(frame, x, y_top, label, color, scale=0.5, thickness=1, pad=4, occupied=None):
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    (tw, th), _ = cv2.getTextSize(label, font, scale, thickness)
+def draw_label_chip(
+    frame,
+    x,
+    y_top,
+    label,
+    color,
+    scale=None,
+    thickness=None,
+    pad=None,
+    occupied=None,
+    text_color=(255, 255, 255),
+):
+    font = FONT
+    if scale is None or thickness is None or pad is None:
+        ds, dt, dp, _ = adaptive_style(frame.shape)
+        scale = ds if scale is None else scale
+        thickness = dt if thickness is None else thickness
+        pad = dp if pad is None else pad
+    (tw, th), baseline = cv2.getTextSize(label, font, scale, thickness)
     lx, ly, box_w, box_h = clamp_chip_origin(frame.shape, x, y_top, tw, th, pad)
-    if occupied:
+    if occupied is not None:
         h = frame.shape[0]
         attempts = 0
         while (
             any(rects_overlap((lx, ly, lx + box_w, ly + box_h), o) for o in occupied)
-            and attempts < 8
+            and attempts < 12
         ):
             ly += box_h + 2
             if ly + box_h > h - 2:
-                ly = max(0, h - box_h - 2)
-                break
+                # try above original position
+                ly = max(0, int(y_top) - (attempts + 1) * (box_h + 2))
+                if ly <= 0:
+                    ly = max(0, h - box_h - 2)
+                    break
             attempts += 1
+    # filled background + dark border for contrast
     cv2.rectangle(frame, (lx, ly), (lx + box_w, ly + box_h), color, -1)
-    cv2.rectangle(frame, (lx, ly), (lx + box_w, ly + box_h), (255, 255, 255), 1)
+    cv2.rectangle(frame, (lx, ly), (lx + box_w, ly + box_h), (0, 0, 0), 1)
     cv2.putText(
         frame,
         label,
         (lx + pad, ly + pad + th),
         font,
         scale,
-        (255, 255, 255),
+        text_color,
         thickness,
         cv2.LINE_AA,
     )

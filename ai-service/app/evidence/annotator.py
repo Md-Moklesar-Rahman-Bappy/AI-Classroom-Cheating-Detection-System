@@ -2,7 +2,9 @@ import cv2
 import numpy as np
 
 from ..rendering.boxes import (
+    FONT,
     PERSON_COLOR,
+    adaptive_style,
     draw_dashed_rectangle,
     draw_head_roi,
     draw_label_chip,
@@ -129,6 +131,8 @@ class EvidenceAnnotator:
         """
         out = frame.copy()
         h, w = out.shape[:2]
+        scale, thickness, pad, line_gap = adaptive_style(out.shape, base_scale=0.5, base_thickness=1)
+        box_thickness = max(2, thickness + 1)
         code, full_label = _label_for_event(event)
         color = COLOR_POLICY.get(code, (0, 165, 255))
         bbox = getattr(event, "bbox", None)
@@ -150,47 +154,15 @@ class EvidenceAnnotator:
         is_trigger = render_mode == "trigger" and is_s3_or_b4
 
         if is_trigger:
-            cv2.putText(
-                out,
-                f"Track #{track_id} {full_label}",
-                (10, 20),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                color,
-                1,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                out,
-                "Trigger Frame - No Stale Detection",
-                (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
-                (0, 0, 255),
-                1,
-                cv2.LINE_AA,
-            )
+            y = max(10, pad)
+            draw_label_chip(out, 10, y, f"Track #{track_id} {full_label}", color, scale=scale, thickness=thickness, pad=pad)
+            y += int((20 * (scale/0.5)) + pad * 2)
+            draw_label_chip(out, 10, y, "Trigger Frame - No Stale Detection", (0, 0, 180), scale=scale, thickness=thickness, pad=pad)
+            y += int((20 * (scale/0.5)) + pad * 2)
             if two_frame:
-                cv2.putText(
-                    out,
-                    f"Last Detected: Frame {two_frame.last_detection_frame_number} t={two_frame.last_detection_timestamp:.1f}s",
-                    (10, 60),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.4,
-                    (0, 0, 255),
-                    1,
-                    cv2.LINE_AA,
-                )
-                cv2.putText(
-                    out,
-                    f"Absent for {two_frame.absence_processed_frames} processed frames",
-                    (10, 80),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.4,
-                    (0, 0, 255),
-                    1,
-                    cv2.LINE_AA,
-                )
+                draw_label_chip(out, 10, y, f"Last Detected: Frame {two_frame.last_detection_frame_number} t={two_frame.last_detection_timestamp:.1f}s", (0, 0, 180), scale=max(0.42, scale*0.9), thickness=thickness, pad=pad)
+                y += int((20 * (scale/0.5)) + pad * 2)
+                draw_label_chip(out, 10, y, f"Absent for {two_frame.absence_processed_frames} processed frames", (0, 0, 180), scale=max(0.42, scale*0.9), thickness=thickness, pad=pad)
             return out
 
         if is_last_detected:
@@ -221,19 +193,17 @@ class EvidenceAnnotator:
             x2, y2 = min(w - 1, x2), min(h - 1, y2)
             # Last-known position is historical, never a solid/current box:
             # always gray dashed, regardless of incident severity.
-            draw_dashed_rectangle(out, x1, y1, x2, y2, (160, 160, 160), 3)
+            draw_dashed_rectangle(out, x1, y1, x2, y2, (160, 160, 160), box_thickness)
             label1 = "Last Known Position - not currently detected"
             label2 = full_label
             label3 = f"Track #{track_id}" if track_id is not None else "Subject"
             label4 = f"Frame {frame_number}  t={float(timestamp):.1f}s"
             labels = [label1, label2, label3, label4]
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            scale = 0.5
-            thickness = 1
-            pad = 4
+            font = FONT
+            scale, thickness, pad, line_gap = adaptive_style(out.shape, base_scale=0.5, base_thickness=1)
             sizes = [cv2.getTextSize(lbl, font, scale, thickness)[0] for lbl in labels]
             max_tw = max(s[0] for s in sizes)
-            box_h = sum(s[1] for s in sizes) + pad * (len(labels) + 1)
+            box_h = sum(s[1] for s in sizes) + pad * 2 + line_gap * (len(labels) - 1)
             box_w = max_tw + pad * 2
             ly = y1 - box_h - 6
             if ly < 0:
@@ -259,7 +229,7 @@ class EvidenceAnnotator:
                     cv2.LINE_AA,
                 )
                 if i < len(labels) - 1:
-                    y_cursor += sizes[i][1] + pad
+                    y_cursor += sizes[i][1] + line_gap
             return out
 
         if tracks is not None and len(tracks) > 0 and track_id is not None:
@@ -272,7 +242,7 @@ class EvidenceAnnotator:
                     x1, y1 = max(0, x1), max(0, y1)
                     x2, y2 = min(w - 1, x2), min(h - 1, y2)
                     if x2 > x1 and y2 > y1:
-                        cv2.rectangle(out, (x1, y1), (x2, y2), OTHER_STUDENT_COLOR, 1)
+                        cv2.rectangle(out, (x1, y1), (x2, y2), OTHER_STUDENT_COLOR, max(1, box_thickness - 1))
                 except Exception:
                     pass
         if code == "D3":
@@ -284,10 +254,10 @@ class EvidenceAnnotator:
                     valid_boxes.append(vb)
             for vb in valid_boxes:
                 px1, py1, px2, py2 = _bbox_from_dict(vb)
-                cv2.rectangle(out, (px1, py1), (px2, py2), PERSON_COLOR, 2)
+                cv2.rectangle(out, (px1, py1), (px2, py2), PERSON_COLOR, box_thickness)
             count = getattr(event, "person_count", None) or len(valid_boxes)
             draw_label_chip(
-                out, 8, 8, f"Scene: {count} persons (informational)", COLOR_POLICY["D3"], 0.5
+                out, 8, 8, f"Scene: {count} persons (informational)", COLOR_POLICY["D3"], scale, thickness, pad
             )
             return out
         if bbox is not None:
@@ -297,7 +267,7 @@ class EvidenceAnnotator:
                 x1 = y1 = x2 = y2 = 0
             x1, y1 = max(0, x1), max(0, y1)
             x2, y2 = min(w - 1, x2), min(h - 1, y2)
-            cv2.rectangle(out, (x1, y1), (x2, y2), color, 3)
+            cv2.rectangle(out, (x1, y1), (x2, y2), color, box_thickness)
             cv2.rectangle(out, (x1 - 1, y1 - 1), (x2 + 1, y2 + 1), (255, 255, 255), 1)
             # Head ROI (blue): solid when detected, dashed when estimated.
             head_bbox = getattr(event, "head_bbox", None)
@@ -315,13 +285,11 @@ class EvidenceAnnotator:
             src_name = getattr(event, "head_roi_source", None)
             if src_name == "estimated_geometric":
                 labels.append("Head ROI estimated (not detected)")
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            scale = 0.5
-            thickness = 1
-            pad = 4
+            font = FONT
+            scale, thickness, pad, line_gap = adaptive_style(out.shape, base_scale=0.5, base_thickness=1)
             sizes = [cv2.getTextSize(lbl, font, scale, thickness)[0] for lbl in labels]
             max_tw = max(s[0] for s in sizes)
-            box_h = sum(s[1] for s in sizes) + pad * (len(labels) + 1)
+            box_h = sum(s[1] for s in sizes) + pad * 2 + line_gap * (len(labels) - 1)
             box_w = max_tw + pad * 2
             ly = y1 - box_h - 6
             if ly < 0:
@@ -346,7 +314,7 @@ class EvidenceAnnotator:
                     cv2.LINE_AA,
                 )
                 if i < len(labels) - 1:
-                    y_cursor += sizes[i][1] + pad
+                    y_cursor += sizes[i][1] + line_gap
             if code == "D2":
                 phone_bbox = getattr(event, "phone_bbox", None) or getattr(event, "bbox", None)
                 if phone_bbox and phone_bbox is not bbox:
@@ -355,37 +323,10 @@ class EvidenceAnnotator:
                         if vb:
                             px1, py1, px2, py2 = _bbox_from_dict(vb)
                             cv2.rectangle(out, (px1, py1), (px2, py2), COLOR_POLICY["D2"], 2)
-                            cv2.putText(
-                                out,
-                                "Phone",
-                                (px1, max(10, py1 - 4)),
-                                font,
-                                0.4,
-                                COLOR_POLICY["D2"],
-                                1,
-                                cv2.LINE_AA,
-                            )
+                            draw_label_chip(out, px1, max(0, py1 - int(20*scale)), "Phone", COLOR_POLICY["D2"], scale=max(0.42, scale*0.85), thickness=thickness, pad=max(2, pad-1))
                     except Exception:
                         pass
         else:
-            cv2.putText(
-                out,
-                f"Track #{track_id} {full_label}",
-                (10, 20),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                color,
-                1,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                out,
-                "Evidence Unavailable",
-                (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
-                (0, 0, 255),
-                1,
-                cv2.LINE_AA,
-            )
+            draw_label_chip(out, 10, 10, f"Track #{track_id} {full_label}", color, scale=scale, thickness=thickness, pad=pad)
+            draw_label_chip(out, 10, 10 + int(24*scale/0.5) + pad*2, "Evidence Unavailable", (0, 0, 180), scale=scale, thickness=thickness, pad=pad)
         return out
