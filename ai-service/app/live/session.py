@@ -192,6 +192,13 @@ class LiveSession:
     track_ids_seen: set = field(default_factory=set, repr=False)
     inference_status: str = "not_started"
     last_safe_error_code: str | None = None
+    capture_status: str = "not_started"
+    preprocessing_status: str = "not_started"
+    detector_status: str = "not_started"
+    tracking_status: str = "not_started"
+    orientation_status: str = "not_started"
+    annotation_status: str = "not_started"
+    preview_status: str = "not_started"
     camera_backend: str | None = None
     camera_index: int | None = None
     last_processed_timestamp: float = 0.0
@@ -313,6 +320,13 @@ class LiveSession:
             "preview_disconnect_count": int(self.preview_disconnect_count),
             "last_preview_disconnect_reason": self.last_preview_disconnect_reason,
             "inference_status": self.inference_status,
+            "capture_status": self.capture_status,
+            "preprocessing_status": self.preprocessing_status,
+            "detector_status": self.detector_status,
+            "tracking_status": self.tracking_status,
+            "orientation_status": self.orientation_status,
+            "annotation_status": self.annotation_status,
+            "preview_status": self.preview_status,
             "last_safe_error_code": self.last_safe_error_code,
             "safe_error_code": self.last_safe_error_code,
             "camera_backend": self.camera_backend,
@@ -564,6 +578,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                 if session.config.source_type == "webcam" and session.camera_backend is None:
                     session.camera_backend = getattr(source, "backend_name", None)
                 session.capture_loop_running = True
+                session.capture_status = "ok"
                 session.state = SourceState.monitoring
                 session.health = HealthState.unknown
                 session.last_safe_error_code = None
@@ -577,7 +592,10 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         break
                     frame = packet.frame
                     if frame is None or getattr(frame, "size", 0) == 0:
+                        session.preprocessing_status = "empty_frame"
                         continue
+                    session.capture_status = "ok"
+                    session.preprocessing_status = "ok"
                     now = time.time()
                     frame_timeout = session.config.frame_timeout_ms / 1000.0
                     if prev_capture_time is not None and now - prev_capture_time > frame_timeout:
@@ -604,15 +622,18 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                     session.metrics.frame_count = session.frames_captured
 
                     session.inference_status = "running"
+                    session.detector_status = "running"
                     t0 = time.time()
                     try:
                         dets = detector.detect(packet.frame)
+                        session.detector_status = "ok"
                     except Exception as e:
                         session.inference_status = "error"
+                        session.detector_status = "error"
                         session.last_safe_error_code = "inference_error"
                         session.error = _SAFE_ERROR_MESSAGES["inference_error"]
                         session.health = HealthState.degraded
-                        logger.error(
+                        logger.exception(
                             "live detect failed session=%s error_type=%s",
                             session.session_id,
                             type(e).__name__,
@@ -632,14 +653,17 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                     if dets:
                         session.last_detection_at = now
 
+                    session.tracking_status = "running"
                     tracker._current_frame = packet.frame_index
                     tracker.update(dets)
                     tracks = tracker.get_active_tracks()
+                    session.tracking_status = "ok"
                     session.track_ids_seen.update(tr.track_id for tr in tracks)
                     for deleted_tid in tracker.drain_deleted_track_ids():
                         orientation.forget_track(deleted_tid)
                         engine.reset_orientation_track(deleted_tid)
                     engine.cleanup_expired(packet.frame_index)
+                    session.orientation_status = "running"
                     observations = []
                     if hasattr(orientation, "estimate_for_tracks"):
                         observations = orientation.estimate_for_tracks(
@@ -650,6 +674,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                             orientation.set_frame(packet.frame)
                         for tr in tracks:
                             observations.append(orientation.estimate(tr, packet.timestamp_seconds))
+                    session.orientation_status = "ok"
                     _live_by_id = {tr.track_id: tr for tr in tracks}
                     for obs in observations:
                         tr = _live_by_id.get(obs.track_id)
@@ -760,6 +785,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                             )
                         d3_rule.record_emission(packet.frame_index, packet.timestamp_seconds)
 
+                    session.annotation_status = "running"
                     active_events = [
                         e
                         for e in session.events
@@ -774,6 +800,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         active_events,
                         track_statuses=engine.get_track_statuses({tr.track_id for tr in tracks}),
                     )
+                    session.annotation_status = "ok"
 
                     session.frames_processed += 1
                     session.metrics.frames_processed = session.frames_processed
@@ -788,15 +815,16 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                     # Preview-only derivation from the already-annotated
                     # frame: detector/tracker/orientation above ran on the
                     # untouched capture frame at capture resolution.
+                    session.preview_status = "running"
                     profile = resolve_preview_profile(getattr(session, "preview_profile", "low"))
                     try:
                         jpeg_bytes, enc_ms = encode_preview_jpeg(annotated, profile)
-                    except Exception as e:
-                        logger.error(
-                            "live preview encode failed session=%s error_type=%s",
+                    except Exception:
+                        logger.exception(
+                            "live preview encode failed session=%s",
                             session.session_id,
-                            type(e).__name__,
                         )
+                        session.preview_status = "error"
                         session.last_safe_error_code = "preview_encode_failed"
                         session.error = _SAFE_ERROR_MESSAGES["preview_encode_failed"]
                         continue
@@ -807,6 +835,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                         height=profile.height,
                         encode_latency_ms=enc_ms,
                     )
+                    session.preview_status = "ok"
 
                     if session.frames_processed % 30 == 0:
                         logger.info(
@@ -851,7 +880,7 @@ def _run_live(session: LiveSession, detector: ObjectDetector):
                 session.camera_opened = False
                 if session.inference_status == "running":
                     session.inference_status = "error"
-                logger.error(
+                logger.exception(
                     "live source error session=%s code=%s error_type=%s detail=%s",
                     session.session_id,
                     code,
@@ -998,6 +1027,13 @@ def start_session(session_id: str, detector: ObjectDetector) -> LiveSession:
         session.camera_backend = None
         session.last_safe_error_code = None
         session.inference_status = "not_started"
+        session.capture_status = "not_started"
+        session.preprocessing_status = "not_started"
+        session.detector_status = "not_started"
+        session.tracking_status = "not_started"
+        session.orientation_status = "not_started"
+        session.annotation_status = "not_started"
+        session.preview_status = "not_started"
         session.error = None
         session.metrics = LiveMetrics()
         session.state = SourceState.connecting
