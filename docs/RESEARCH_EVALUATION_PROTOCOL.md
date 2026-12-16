@@ -53,6 +53,10 @@ ground truth exists under the split policy in `research/DATASET_SPLIT_POLICY.md`
   `remote_output_metadata`), so future evaluations can segment results by
   configuration.
 
+## 2026-12-16 validation note
+- Live inference fix was validated on real webcam for **functional** processing (frames processed/preview/person detections/stop/restart). This is not accuracy evaluation.
+- Browser visual authenticated live-monitoring and MediaPipe head-pose accuracy remain unevaluated (no credentials/consenting participant/ground truth). Torch/torchvision permanent package compatibility not installation-validated.
+
 ## Datasets actually used so far (provenance)
 
 | Footage | Use | Limits |
